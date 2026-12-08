@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using SoundTrace.Audio;
 using SoundTrace.Browser;
 using SoundTrace.Titles;
 using SoundTrace.UI;
@@ -100,7 +101,8 @@ internal sealed class TrayApplication : ApplicationContext
         var audio = _audio.Current;
         var peers = _browsers.GetPeers();
         _titles.Track(audio.Sources, _popup.Visible || populate);
-        bool hasSound = audio.Sources.Count != 0 || peers.Any(p => p.Tabs.Count != 0);
+        // Paused and muted sources stay listed, but only what is heard lights the tray icon.
+        bool hasSound = audio.Sources.Any(s => s.State == AudioState.Audible) || peers.Any(p => p.Tabs.Any(t => !t.Muted));
         if (hasSound != _hasSound)
         {
             _hasSound = hasSound;
@@ -141,16 +143,37 @@ internal sealed class TrayApplication : ApplicationContext
             {
                 case SourceAction.FocusTab:
                 case SourceAction.MuteTab:
+                case SourceAction.UnmuteTab:
                 case SourceAction.CloseTab:
                     if (item.Tab is null || item.Peer is null) return;
-                    string command = action == SourceAction.FocusTab ? "focus" :
-                        action == SourceAction.MuteTab ? "mute" : "close";
+                    string command = action switch
+                    {
+                        SourceAction.FocusTab => "focus",
+                        SourceAction.MuteTab => "mute",
+                        SourceAction.UnmuteTab => "unmute",
+                        _ => "close"
+                    };
                     if (action == SourceAction.FocusTab) _popup.Hide();
                     error = await _browsers.ExecuteAsync(item.Peer.ConnectionId, item.Tab.Id, item.Tab.Token, command);
+                    if (error is null && action is SourceAction.MuteTab or SourceAction.UnmuteTab)
+                        _catalog.ExpectMute(id, action == SourceAction.MuteTab);
                     break;
                 case SourceAction.MuteSession:
+                case SourceAction.UnmuteSession:
                     if (item.SessionId is null) return;
-                    error = await _audio.MuteAsync(item.SessionId) ? null : "该会话已消失，或设备不支持会话静音。";
+                    bool mute = action == SourceAction.MuteSession;
+                    error = await _audio.SetMuteAsync(item.SessionId, mute) ? null : "该会话已消失，或设备不支持会话静音。";
+                    if (error is null) _catalog.ExpectMute(id, mute);
+                    break;
+                case SourceAction.Pause:
+                case SourceAction.Play:
+                    if (item.Media is not { } media) return;
+                    bool play = action == SourceAction.Play;
+                    // The app decides whether to follow the request; it reports its new state shortly after.
+                    error = await _titles.ControlAsync(media, play) ? null : play
+                        ? "应用没有接受继续播放的请求，请在应用中操作。"
+                        : "应用没有接受暂停请求，请在应用中操作。";
+                    if (error is null) _catalog.ExpectPlayback(media, play);
                     break;
                 case SourceAction.EndProcess:
                 case SourceAction.CloseApp:

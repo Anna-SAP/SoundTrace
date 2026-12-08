@@ -48,7 +48,7 @@ function makeBrowser({ firefox = false, rows = [] } = {}) {
       async update(id, detail) {
         actions.push(["update", id, JSON.parse(JSON.stringify(detail))]);
         const tab = tabs.get(id);
-        if (detail.muted) tab.mutedInfo = { muted: true };
+        if ("muted" in detail) tab.mutedInfo = { muted: detail.muted };
         return tab;
       },
       async remove(id) { actions.push(["remove", id]); tabs.delete(id); }
@@ -91,13 +91,13 @@ test("manifests load the same JS and retain stable native-host IDs", async () =>
 });
 
 for (const firefox of [false, true]) {
-  test((firefox ? "Firefox" : "Chromium") + " lists all audible unmuted tabs, sends only title and identifiers", async () => {
+  test((firefox ? "Firefox" : "Chromium") + " lists audible tabs, marks muted ones, sends only title and identifiers", async () => {
     const { ports } = makeBrowser({ firefox, rows: [tab(1), tab(2), tab(3, { audible: false }), tab(4, { mutedInfo: { muted: true } })] });
     await setImmediate();
     const initial = snapshot(ports[0]);
     assert.equal(initial.browser, firefox ? "Firefox" : "Edge");
-    assert.deepEqual(initial.tabs.map(x => x.id), [1, 2]);
-    assert.ok(initial.tabs.every(row => Object.keys(row).sort().join(",") === "id,title,token"));
+    assert.deepEqual(initial.tabs.map(x => [x.id, x.muted]), [[1, false], [2, false], [4, true]]);
+    assert.ok(initial.tabs.every(row => Object.keys(row).sort().join(",") === "id,muted,title,token"));
     assert.notEqual(initial.tabs[0].token, initial.tabs[1].token);
   });
 }
@@ -147,7 +147,41 @@ test("focus, mute and close address the selected tab only", async () => {
     ["update", 1, { active: true }], ["window", 5, { state: "normal" }],
     ["window", 5, { focused: true }], ["update", 1, { muted: true }], ["remove", 2]
   ]);
-  assert.deepEqual(snapshot(port).tabs, []);
+  // The muted tab stays listed with the same token, so SoundTrace can unmute it.
+  assert.deepEqual(snapshot(port).tabs, [{ ...first, muted: true }]);
+});
+
+test("unmute restores a muted tab and keeps its token; each action checks the mute state", async () => {
+  const { api, ports, actions, tabs } = makeBrowser({ rows: [tab(1), tab(2, { mutedInfo: { muted: true } })] });
+  await setImmediate();
+  const port = ports[0], [first, second] = snapshot(port).tabs;
+  const muteAgain = command(port, second, "mute");
+  const unmuteUnmuted = command(port, first, "unmute");
+  await setImmediate();
+  assert.equal(muteAgain().ok, false);
+  assert.equal(unmuteUnmuted().ok, false);
+  assert.deepEqual(actions, []);
+
+  const unmute = command(port, second, "unmute");
+  await setImmediate();
+  assert.equal(unmute().ok, true);
+  assert.deepEqual(actions, [["update", 2, { muted: false }]]);
+  api.tabs.onUpdated.emit(2, { mutedInfo: { muted: false } }, tabs.get(2));
+  await setImmediate();
+  assert.deepEqual(snapshot(port).tabs.find(x => x.id === 2), { ...second, muted: false });
+
+  // Unmuting only gives sound back, so it still works on a tab that went quiet a moment ago.
+  const mute = command(port, second, "mute");
+  await setImmediate();
+  assert.equal(mute().ok, true);
+  tabs.get(2).audible = false;
+  const late = command(port, second, "unmute");
+  await setImmediate();
+  assert.equal(late().ok, true);
+  const close = command(port, second, "close");
+  await setImmediate();
+  assert.equal(close().error, "标签页已发生变化，请重新选择");
+  assert.deepEqual(actions.slice(1), [["update", 2, { muted: true }], ["update", 2, { muted: false }]]);
 });
 
 test("out-of-date in-flight query cannot overwrite the newer silent state", async () => {

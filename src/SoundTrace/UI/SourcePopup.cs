@@ -62,7 +62,7 @@ public sealed class SourcePopup : Form
         _mark.Paint += (_, e) =>
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            TrayArt.PaintMark(e.Graphics, _mark.ClientRectangle, _rows.Count != 0);
+            TrayArt.PaintMark(e.Graphics, _mark.ClientRectangle, _rows.Any(r => r.State == SourceState.Playing));
         };
         _back = NavigationButton(Glyph.Back, "返回声音来源", 0, (_, _) => BackToList());
         _close = NavigationButton(Glyph.Cross, "收起面板", 2, (_, _) => Hide());
@@ -102,7 +102,7 @@ public sealed class SourcePopup : Form
     public void UpdateSources(IReadOnlyList<SourceRow> sources, int connectedBrowsers, string? warning = null)
     {
         var shapeChanged = !_rows.Select(r => r.Id).SequenceEqual(sources.Select(r => r.Id));
-        var wasEmpty = _rows.Count == 0;
+        var wasActive = _rows.Any(r => r.State == SourceState.Playing);
         _rows = sources.ToArray();
         var alive = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < _rows.Count; i++)
@@ -111,14 +111,22 @@ public sealed class SourcePopup : Form
             alive.Add(row.Id);
             if (!_tiles.TryGetValue(row.Id, out var tile))
             {
-                tile = new SourceTile(_rowFont, _captionFont) { DrawingDpi = _dpi };
+                tile = new SourceTile(_rowFont, _captionFont, quick: true) { DrawingDpi = _dpi };
                 tile.Click += (_, _) => { if (tile.Source is {} current) OpenDetails(current); };
+                tile.Quick!.Click += (_, _) =>
+                {
+                    if (tile.Source is { Quick: { } action } current) ActionRequested?.Invoke(current.Id, action);
+                };
                 _tiles.Add(row.Id, tile);
                 _list.Controls.Add(tile);
             }
-            if (tile.Source?.Title != row.Title || tile.Source?.Caption != row.Caption ||
-                tile.Source?.Content != row.Content || tile.Source?.TitlePending != row.TitlePending)
+            if (tile.Source is not { } shown || shown.Title != row.Title || shown.Caption != row.Caption ||
+                shown.Content != row.Content || shown.TitlePending != row.TitlePending || shown.State != row.State ||
+                shown.Quick != row.Quick)
+            {
                 _tips.SetToolTip(tile, row.ToolTip);
+                _tips.SetToolTip(tile.Quick!, row.QuickHint);
+            }
             tile.SetSource(row);
             tile.TabIndex = i;
         }
@@ -126,6 +134,7 @@ public sealed class SourcePopup : Form
         {
             var tile = _tiles[id];
             _tips.SetToolTip(tile, null);
+            _tips.SetToolTip(tile.Quick!, null);
             _list.Controls.Remove(tile);
             tile.Dispose();
             _tiles.Remove(id);
@@ -149,7 +158,7 @@ public sealed class SourcePopup : Form
         }
         _empty.Text = _warningText.Length == 0 ? "当前没有发声来源" : "当前没有可显示的来源";
         _empty.Visible = _rows.Count == 0;
-        if (wasEmpty != (_rows.Count == 0)) _mark.Invalidate();
+        if (wasActive != _rows.Any(r => r.State == SourceState.Playing)) _mark.Invalidate();
         bool detailsChanged = UpdateView();
         if (Visible && (shapeChanged || warningChanged || detailsChanged)) Arrange();
     }
@@ -227,13 +236,19 @@ public sealed class SourcePopup : Form
         _title.Text = isDetail ? "来源操作" : "声音来源";
         if (!isDetail)
         {
-            int tabs = _rows.Count(r => r.IsTab);
-            _summary.Text = $"{tabs} 个标签页 · {_rows.Count - tabs} 个音频会话";
+            // Counts what makes sound, then what the user can resume or unmute.
+            int playing = _rows.Count(r => r.State == SourceState.Playing);
+            int tabs = _rows.Count(r => r.IsTab && r.State == SourceState.Playing);
+            int paused = _rows.Count(r => r.State == SourceState.Paused), muted = _rows.Count(r => r.State == SourceState.Muted);
+            string summary = $"{tabs} 个标签页 · {playing - tabs} 个音频会话";
+            if (paused > 0) summary += $" · {paused} 个已暂停";
+            if (muted > 0) summary += $" · {muted} 个已静音";
+            SetSummary(summary);
             return false;
         }
         var row = _rows.FirstOrDefault(r => r.Id == _selected!.Id);
         if (row != null) _selected = row;
-        _summary.Text = _selected!.KindLabel;
+        SetSummary(_selected!.KindLabel);
         // Lead with what the source plays; the app name moves into the caption.
         var content = _selected.Content;
         string heading = content?.Full ?? _selected.Title;
@@ -244,6 +259,7 @@ public sealed class SourcePopup : Form
         }
         var actions = row?.Actions ?? Array.Empty<SourceAction>();
         string detail = content != null && !_selected.IsTab ? $"{_selected.Title} · {_selected.Detail}" : _selected.Detail;
+        if (_selected.StatusText is { } status) detail = $"{status} · {detail}";
         string caption = row == null ? "此来源已停止发声或已断开连接。" :
             actions.Count == 0 ? $"{detail}  ·  此来源没有可用操作" : detail;
         if (_detailCaption.Text != caption)
@@ -258,9 +274,10 @@ public sealed class SourcePopup : Form
             _detailNote.Text = note;
             _tips.SetToolTip(_detailNote, note.Length == 0 ? null : note);
         }
-        if (_operations.Select(o => o.Operation!.Value).SequenceEqual(actions))
+        // Pause becomes Play and Mute becomes Unmute in place, so keyboard focus stays on the action.
+        if (_operations.Count == actions.Count)
         {
-            foreach (var tile in _operations) tile.SetBrowserScope(_selected.IsTab);
+            for (int i = 0; i < actions.Count; i++) _operations[i].SetOperation(actions[i], _selected.IsTab);
             return noteResized;
         }
         foreach (var old in _operations)
@@ -273,16 +290,25 @@ public sealed class SourcePopup : Form
         {
             var tile = new SourceTile(_rowFont, _captionFont, operation: action)
                 { TabIndex = _operations.Count, DrawingDpi = _dpi };
-            tile.SetBrowserScope(_selected.IsTab);
+            tile.SetOperation(action, _selected.IsTab);
             tile.Click += (_, _) =>
             {
                 var live = _rows.FirstOrDefault(s => s.Id == _selected?.Id);
-                if (live != null && live.Actions.Contains(action)) ActionRequested?.Invoke(live.Id, action);
+                if (live != null && tile.Operation is { } current && live.Actions.Contains(current))
+                    ActionRequested?.Invoke(live.Id, current);
             };
             _operations.Add(tile);
             _details.Controls.Add(tile);
         }
         return true;
+    }
+
+    private void SetSummary(string text)
+    {
+        if (_summary.Text == text) return;
+        _summary.Text = text;
+        // The counts can be wider than the header.
+        _tips.SetToolTip(_summary, _selected == null ? text : null);
     }
 
     private int D(int value) => (int)Math.Round(value * _dpi / 96.0);
@@ -430,11 +456,21 @@ public sealed class SourcePopup : Form
             var tiles = _selected == null ? _rows.Select(r => _tiles[r.Id]).ToList() : _operations;
             if (tiles.Count > 0)
             {
-                int index = tiles.FindIndex(t => t.Focused);
+                int index = tiles.FindIndex(t => t.ContainsFocus);
                 int next = index < 0 ? 0 : Math.Clamp(index + (keyData == Keys.Up ? -1 : 1), 0, tiles.Count - 1);
-                tiles[next].Focus();
+                // From a row button, move to the next row's button.
+                if (index >= 0 && tiles[index].Quick?.Focused == true && tiles[next] is { Quick: { } quick, Source.Quick: not null })
+                    quick.Focus();
+                else tiles[next].Focus();
                 return true;
             }
+        }
+        if ((keyData == Keys.Left || keyData == Keys.Right) && _selected == null &&
+            _rows.Select(r => _tiles[r.Id]).FirstOrDefault(t => t.ContainsFocus) is { Quick: { } button, Source.Quick: not null } row)
+        {
+            // Right moves from a row to its play, pause or mute button; Left moves back.
+            if (keyData == Keys.Right && row.Focused) { button.Focus(); return true; }
+            if (keyData == Keys.Left && button.Focused) { row.Focus(); return true; }
         }
         return base.ProcessCmdKey(ref msg, keyData);
     }

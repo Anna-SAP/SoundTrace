@@ -70,8 +70,14 @@ function connect() {
   refresh();
 }
 
-function isAudible(tab) {
-  return Number.isInteger(tab.id) && tab.id >= 0 && tab.audible && !tab.mutedInfo?.muted;
+// A muted tab that still plays stays listed, so that it can be unmuted from SoundTrace.
+// Browsers report such a tab as audible even though nothing is heard.
+function isListed(tab) {
+  return Number.isInteger(tab.id) && tab.id >= 0 && tab.audible === true;
+}
+
+function isMuted(tab) {
+  return tab.mutedInfo?.muted === true;
 }
 
 function refresh() {
@@ -92,14 +98,14 @@ async function publishSnapshots(current) {
       const records = new Map();
       const rows = [];
       for (const tab of tabs) {
-        if (!isAudible(tab)) continue;
+        if (!isListed(tab)) continue;
         const previous = current.records.get(tab.id);
         // The URL stays in browser memory. Only title, id and token cross the port.
         const url = tab.url ?? "";
         const token = previous && previous.url === url ? previous.token : crypto.randomUUID();
         records.set(tab.id, { token, url });
         const title = (tab.title || "未命名标签页").slice(0, 512);
-        rows.push({ id: tab.id, token, title });
+        rows.push({ id: tab.id, token, title, muted: isMuted(tab) });
       }
       current.records = records;
       current.port.postMessage({ type: "snapshot", browser: browserName(), tabs: rows });
@@ -120,7 +126,7 @@ async function runCommand(current, message) {
   let error;
   let reserved = false;
   try {
-    if (!["close", "mute", "focus"].includes(action)) throw new TabActionError("操作不受支持");
+    if (!["close", "mute", "unmute", "focus"].includes(action)) throw new TabActionError("操作不受支持");
     const listed = current.records.get(tabId);
     if (!listed || listed.token !== token) throw new TabActionError("标签页已发生变化，请重新选择");
     if (current.pending.has(tabId)) throw new TabActionError("正在处理此标签页");
@@ -128,14 +134,21 @@ async function runCommand(current, message) {
     reserved = true;
     const tab = await api.tabs.get(tabId);
     if (current !== connection) return;
-    if (current.records.get(tabId)?.token !== token || !isAudible(tab) ||
-        (tab.url ?? "") !== listed.url) throw new TabActionError("标签页已发生变化，请重新选择");
+    if (current.records.get(tabId)?.token !== token || (tab.url ?? "") !== listed.url) {
+      throw new TabActionError("标签页已发生变化，请重新选择");
+    }
+    // Unmuting only gives back sound that the user turned off, so it is also allowed for a
+    // tab that has just gone quiet. Every other action needs the tab to still be playing.
+    if (action === "unmute" ? !isMuted(tab) : !isListed(tab) || (action === "mute" && isMuted(tab))) {
+      throw new TabActionError("标签页已发生变化，请重新选择");
+    }
     switch (action) {
       case "close":
         await api.tabs.remove(tabId);
         break;
       case "mute":
-        await api.tabs.update(tabId, { muted: true });
+      case "unmute":
+        await api.tabs.update(tabId, { muted: action === "mute" });
         break;
       case "focus": {
         const activeTab = await api.tabs.update(tabId, { active: true });
@@ -163,8 +176,10 @@ async function runCommand(current, message) {
 
 api.tabs.onUpdated.addListener((id, change, tab) => {
   if (!connection) return;
-  if (change.audible === false || change.mutedInfo?.muted ||
-      change.url !== undefined || change.status === "loading") connection.records.delete(id);
+  // Muting keeps the token: the tab still shows the same page.
+  if (change.audible === false || change.url !== undefined || change.status === "loading") {
+    connection.records.delete(id);
+  }
   if (change.audible !== undefined || change.mutedInfo !== undefined ||
       (tab.audible && (change.title !== undefined || change.url !== undefined ||
                        change.status !== undefined))) refresh();

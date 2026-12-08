@@ -5,7 +5,8 @@ using System.Text.Json;
 
 namespace SoundTrace.Browser;
 
-public sealed record AudibleTab(int Id, string Token, string Title);
+/// <param name="Muted">Muted in the browser. The tab still plays; older extensions never report it.</param>
+public sealed record AudibleTab(int Id, string Token, string Title, bool Muted = false);
 public sealed record BrowserPeer(string ConnectionId, string BrowserName, int? BrowserPid,
     long? BrowserStartUtcTicks, IReadOnlyList<AudibleTab> Tabs);
 
@@ -26,7 +27,7 @@ public sealed class BrowserHub : IDisposable
 
     public Task<string?> ExecuteAsync(string connectionId, int tabId, string token, string action)
     {
-        if (action is not ("close" or "mute" or "focus"))
+        if (action is not ("close" or "mute" or "unmute" or "focus"))
             return Task.FromResult<string?>("无法识别这项操作。");
         return peers.TryGetValue(connectionId, out var peer)
             ? peer.ExecuteAsync(tabId, token, action)
@@ -134,7 +135,8 @@ public sealed class BrowserHub : IDisposable
                     || idJson.ValueKind != JsonValueKind.Number || !idJson.TryGetInt32(out int id)
                     || id < 0 || !ids.Add(id))
                     continue;
-                list.Add(new AudibleTab(id, token, DisplayText(ReadString(tab, "title"), "未命名标签页")));
+                bool muted = tab.TryGetProperty("muted", out var mutedJson) && mutedJson.ValueKind == JsonValueKind.True;
+                list.Add(new AudibleTab(id, token, DisplayText(ReadString(tab, "title"), "未命名标签页"), muted));
             }
             string? claimed = ReadString(root, "browser");
             // Many derivatives include Chrome in their user agent. Use the generic
