@@ -12,9 +12,9 @@ public enum AudioState
 {
     /// <summary>Made sound within the last second.</summary>
     Audible,
-    /// <summary>Made sound earlier in this run, or was muted then, and is quiet now.</summary>
+    /// <summary>Made sound earlier in this run, or was listed as muted, and is quiet now.</summary>
     Silent,
-    /// <summary>Muted, or set to zero volume, in the Windows mixer.</summary>
+    /// <summary>Muted, or set to zero volume, after it made sound in this run.</summary>
     Muted
 }
 
@@ -305,7 +305,7 @@ internal sealed class MeteredSession : IDisposable
     private readonly IAudioMeterInformation _meter;
     private readonly ISimpleAudioVolume? _volume;
     private AudioSource? _source;
-    private long _lastSignal, _lastHeard, _nextVolumeCheck;
+    private long _lastSignal, _lastHeard, _lastMutedSignal, _nextVolumeCheck;
     private bool _muted, _zeroVolume;
 
     internal MeteredSession(string id, string endpointName, IAudioSessionControl2 control)
@@ -342,9 +342,11 @@ internal sealed class MeteredSession : IDisposable
         if (_volume is not null && (_muted || _zeroVolume))
         {
             _lastSignal = 0;
-            // List a muted session while its app plays, and keep listing one seen in this run, so
-            // that it can be unmuted from the panel.
-            if (active || _source is not null)
+            if (sounding) _lastMutedSignal = now;
+            // Keep listing a session that was heard in this run and then muted, so that it can be
+            // unmuted from the panel. One muted from the start, such as system sounds set to zero,
+            // is listed only while Windows reports a level for it, so it does not stay forever.
+            if (_lastHeard != 0 || _lastMutedSignal != 0 && now - _lastMutedSignal <= 950)
             {
                 _source ??= Describe();
                 results.Add(_source with

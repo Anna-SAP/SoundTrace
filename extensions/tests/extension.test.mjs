@@ -74,9 +74,9 @@ function tab(id, extra = {}) {
 }
 
 function snapshot(port) { return port.messages.filter(m => m.type === "snapshot").at(-1); }
-function command(port, row, action) {
+function command(port, row, action, extra = {}) {
   const requestId = randomUUID();
-  port.onMessage.emit({ type: "command", requestId, tabId: row.id, token: row.token, action });
+  port.onMessage.emit({ type: "command", requestId, tabId: row.id, token: row.token, action, ...extra });
   return () => port.messages.find(m => m.type === "result" && m.requestId === requestId);
 }
 
@@ -96,8 +96,8 @@ for (const firefox of [false, true]) {
     await setImmediate();
     const initial = snapshot(ports[0]);
     assert.equal(initial.browser, firefox ? "Firefox" : "Edge");
-    assert.deepEqual(initial.tabs.map(x => [x.id, x.muted]), [[1, false], [2, false], [4, true]]);
-    assert.ok(initial.tabs.every(row => Object.keys(row).sort().join(",") === "id,muted,title,token"));
+    assert.deepEqual(initial.tabs.map(x => [x.id, x.muted, x.audible]), [[1, false, true], [2, false, true], [4, true, true]]);
+    assert.ok(initial.tabs.every(row => Object.keys(row).sort().join(",") === "audible,id,muted,title,token"));
     assert.notEqual(initial.tabs[0].token, initial.tabs[1].token);
   });
 }
@@ -128,7 +128,38 @@ test("checks current browser state again when a close arrives before the silence
   await setImmediate();
   assert.equal(result().ok, false);
   assert.deepEqual(actions, []);
-  assert.deepEqual(snapshot(port).tabs, []);
+  // The quiet tab stays listed as quiet, with its token, so a paused page can be shown and resumed.
+  assert.deepEqual(snapshot(port).tabs, [{ ...initial, audible: false }]);
+  const quietClose = command(port, initial, "close", { audible: false });
+  await setImmediate();
+  assert.equal(quietClose().ok, true);
+  assert.deepEqual(actions, [["remove", 4]]);
+});
+
+test("a tab that goes quiet keeps its token until its page changes, and only recent ones are kept", async () => {
+  const rows = Array.from({ length: 10 }, (_, i) => tab(i + 1));
+  const { api, ports, tabs } = makeBrowser({ rows });
+  await setImmediate();
+  const port = ports[0], initial = snapshot(port).tabs;
+  for (const row of rows) {
+    row.audible = false;
+    api.tabs.onUpdated.emit(row.id, { audible: false }, row);
+    await setImmediate();
+  }
+  const quiet = snapshot(port).tabs;
+  // The eight tabs that went quiet last; each keeps the token it had while playing.
+  assert.deepEqual(quiet.map(x => x.id).sort((a, b) => a - b), [3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.ok(quiet.every(x => !x.audible && x.token === initial.find(y => y.id === x.id).token));
+
+  tabs.get(10).audible = true;
+  api.tabs.onUpdated.emit(10, { audible: true }, tabs.get(10));
+  await setImmediate();
+  assert.equal(snapshot(port).tabs.find(x => x.id === 10).token, initial.find(y => y.id === 10).token);
+
+  tabs.get(9).url = "https://private.example/next";
+  api.tabs.onUpdated.emit(9, { url: tabs.get(9).url }, tabs.get(9));
+  await setImmediate();
+  assert.equal(snapshot(port).tabs.some(x => x.id === 9), false);
 });
 
 test("focus, mute and close address the selected tab only", async () => {
@@ -196,7 +227,7 @@ test("out-of-date in-flight query cannot overwrite the newer silent state", asyn
   api.tabs.query = realQuery;
   finishOldQuery([tab(1)]);
   await setImmediate();
-  assert.deepEqual(snapshot(port).tabs, []);
+  assert.deepEqual(snapshot(port).tabs.map(x => [x.id, x.audible]), [[1, false]]);
   assert.equal(port.messages.length, 2);
 });
 

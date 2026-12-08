@@ -32,6 +32,9 @@ internal sealed class TitleSnapshot(IReadOnlyDictionary<ProcessKey, ProcessTitle
     /// <summary>Null until the worker has looked at the process.</summary>
     internal ProcessTitles? Find(int pid, long startTicks) => titles.GetValueOrDefault(new ProcessKey(pid, startTicks));
 
+    /// <summary>Whether the media session was playing when the worker last read it.</summary>
+    internal bool IsPlaying(MediaKey key) => titles.Values.Any(t => t.Media.Any(m => m.Playing && m.Key == key));
+
     /// <summary>What was found for the app whose windows this process owns, such as a browser.</summary>
     internal ProcessTitles? FindRoot(int pid, long startTicks) => pid <= 0 ? null :
         titles.Values.FirstOrDefault(t => t.RootPid == pid && t.RootStartTicks == startTicks);
@@ -50,7 +53,7 @@ internal sealed class TitleWorker : IDisposable
     private readonly ConcurrentQueue<Command> _commands = new();
     private ProcessKey[] _wanted = [];
     private TitleSnapshot _current = TitleSnapshot.Empty;
-    private volatile bool _eager, _stopping;
+    private volatile bool _eager, _loud, _stopping;
 
     public TitleWorker()
     {
@@ -70,6 +73,8 @@ internal sealed class TitleWorker : IDisposable
             .Distinct().OrderBy(k => k.Pid).ThenBy(k => k.StartTicks).ToArray();
         bool wake = eager && !_eager;
         _eager = eager;
+        // Quiet sessions are tracked only so that a paused one is listed when the panel opens.
+        _loud = sources.Any(s => s.State != AudioState.Silent);
         if (!keys.SequenceEqual(Volatile.Read(ref _wanted)))
         {
             Volatile.Write(ref _wanted, keys);
@@ -101,18 +106,21 @@ internal sealed class TitleWorker : IDisposable
         {
             while (!_stopping)
             {
+                bool commanded = false;
                 while (_commands.TryDequeue(out var command))
                 {
+                    commanded = true;
                     try { command.Reply.TrySetResult(resolver.Control(command.Key, command.Play)); }
                     catch (Exception) { command.Reply.TrySetResult(false); }
                 }
-                // Read again right after a command so that the panel shows the new state soon.
+                // Give the app a moment to act on a request, then read again so the panel shows it soon.
+                if (commanded && (_wake.WaitOne(300) && !_commands.IsEmpty || _stopping)) continue;
                 var wanted = Volatile.Read(ref _wanted);
                 try { Volatile.Write(ref _current, wanted.Length == 0 ? TitleSnapshot.Empty : resolver.Resolve(wanted)); }
                 catch (Exception) { } // Titles are optional. Keep the last ones and try again.
                 if (!_commands.IsEmpty) continue;
                 // Poll often while the panel is open, and slowly otherwise so titles are ready when it opens.
-                _wake.WaitOne(wanted.Length == 0 ? Timeout.Infinite : _eager ? 1000 : 4000);
+                _wake.WaitOne(wanted.Length == 0 ? Timeout.Infinite : _eager ? 1000 : _loud ? 4000 : 15000);
             }
         }
         finally { Drain(); }

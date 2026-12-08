@@ -275,7 +275,8 @@ public sealed class SourcePopup : Form
             _tips.SetToolTip(_detailNote, note.Length == 0 ? null : note);
         }
         // Pause becomes Play and Mute becomes Unmute in place, so keyboard focus stays on the action.
-        if (_operations.Count == actions.Count)
+        if (_operations.Count == actions.Count &&
+            _operations.Select(o => Slot(o.Operation!.Value)).SequenceEqual(actions.Select(Slot)))
         {
             for (int i = 0; i < actions.Count; i++) _operations[i].SetOperation(actions[i], _selected.IsTab);
             return noteResized;
@@ -302,6 +303,15 @@ public sealed class SourcePopup : Form
         }
         return true;
     }
+
+    // An action and the one that undoes it share a place in the list.
+    private static SourceAction Slot(SourceAction action) => action switch
+    {
+        SourceAction.Play => SourceAction.Pause,
+        SourceAction.UnmuteSession => SourceAction.MuteSession,
+        SourceAction.UnmuteTab => SourceAction.MuteTab,
+        _ => action
+    };
 
     private void SetSummary(string text)
     {

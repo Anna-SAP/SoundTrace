@@ -62,41 +62,63 @@ internal sealed class MediaSessions
     }
 
     /// <summary>
-    /// Asks the app that owns a session to play or pause. True if the app accepted the request or
-    /// is already in that state. The app changes its state shortly after.
+    /// Asks the app that owns a session to play or pause. True if the app accepted the request.
+    /// The app changes its state shortly after.
     /// </summary>
     internal bool Control(MediaKey key, bool play)
     {
         long now = Environment.TickCount64;
         if (Manager(now) is not { } manager) return false;
+        IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions;
+        try { sessions = manager.GetSessions(); }
+        catch (Exception)
+        {
+            Reset(now); // Only a failing manager means that the media service restarted.
+            return false;
+        }
         var wanted = play ? GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
             : GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused;
         var from = play ? GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused
             : GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-        try
+        // Any session can end while it is being read. Skip it rather than fail the request.
+        var candidates = new List<(GlobalSystemMediaTransportControlsSession Session, string? Title)>();
+        foreach (var session in sessions)
         {
-            var candidates = manager.GetSessions().Where(s => s.SourceAppUserModelId == key.AppId)
-                .Select(s => (Session: s, Playback: s.GetPlaybackInfo())).Where(c => c.Playback is not null).ToList();
+            try
+            {
+                if (session.SourceAppUserModelId == key.AppId) candidates.Add((session, null));
+            }
+            catch (Exception) { }
+        }
+        if (candidates.Count > 1)
+        {
             // An app can publish several sessions under one ID. Prefer the one showing the same title.
-            var chosen = candidates.Count == 1 ? candidates[0] :
-                candidates.FirstOrDefault(c => Wait(c.Session.TryGetMediaPropertiesAsync())?.Title == key.Title);
-            if (chosen.Session is null) chosen = candidates.FirstOrDefault(c => c.Playback.PlaybackStatus == from);
-            if (chosen.Session is null) return false;
-            var status = chosen.Playback.PlaybackStatus;
-            if (status == wanted) return true;
-            var controls = chosen.Playback.Controls;
-            IAsyncOperation<bool>? request =
-                play && controls.IsPlayEnabled ? chosen.Session.TryPlayAsync() :
-                !play && controls.IsPauseEnabled ? chosen.Session.TryPauseAsync() :
-                // A toggle would do the opposite of what was asked in any other state.
-                status == from && controls.IsPlayPauseToggleEnabled ? chosen.Session.TryTogglePlayPauseAsync() : null;
-            return request is not null && Accepted(request);
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                try { candidates[i] = candidates[i] with { Title = Wait(candidates[i].Session.TryGetMediaPropertiesAsync())?.Title }; }
+                catch (Exception) { }
+            }
+            candidates.Sort((a, b) => (b.Title == key.Title).CompareTo(a.Title == key.Title));
         }
-        catch (Exception)
+        foreach (var (session, _) in candidates)
         {
-            Reset(now);
-            return false;
+            try
+            {
+                if (session.GetPlaybackInfo() is not { } playback) continue;
+                var status = playback.PlaybackStatus;
+                var controls = playback.Controls;
+                IAsyncOperation<bool>? request =
+                    controls is null ? null :
+                    play && controls.IsPlayEnabled ? session.TryPlayAsync() :
+                    !play && controls.IsPauseEnabled ? session.TryPauseAsync() :
+                    // A toggle would do the opposite of what was asked in any other state.
+                    status == from && controls.IsPlayPauseToggleEnabled ? session.TryTogglePlayPauseAsync() : null;
+                if (request is not null) return Accepted(request);
+                if (status == wanted) return true; // Nothing to ask; the app already shows that state.
+            }
+            catch (Exception) { } // This session ended. Try the next one with the same ID.
         }
+        return false;
     }
 
     private GlobalSystemMediaTransportControlsSessionManager? Manager(long now)
@@ -129,7 +151,8 @@ internal sealed class MediaSessions
     private static bool Accepted(IAsyncOperation<bool> operation)
     {
         var task = operation.AsTask();
-        if (task.Wait(CallLimit)) return task.Result;
+        // Some apps take a moment to answer. The panel gives up waiting a little later.
+        if (task.Wait(TimeSpan.FromSeconds(4))) return task.Result;
         try { operation.Cancel(); }
         catch (Exception) { }
         return false;

@@ -102,7 +102,8 @@ internal sealed class TrayApplication : ApplicationContext
         var peers = _browsers.GetPeers();
         _titles.Track(audio.Sources, _popup.Visible || populate);
         // Paused and muted sources stay listed, but only what is heard lights the tray icon.
-        bool hasSound = audio.Sources.Any(s => s.State == AudioState.Audible) || peers.Any(p => p.Tabs.Any(t => !t.Muted));
+        bool hasSound = audio.Sources.Any(s => s.State == AudioState.Audible) ||
+            peers.Any(p => p.Tabs.Any(t => t.Audible && !t.Muted));
         if (hasSound != _hasSound)
         {
             _hasSound = hasSound;
@@ -154,26 +155,30 @@ internal sealed class TrayApplication : ApplicationContext
                         _ => "close"
                     };
                     if (action == SourceAction.FocusTab) _popup.Hide();
-                    error = await _browsers.ExecuteAsync(item.Peer.ConnectionId, item.Tab.Id, item.Tab.Token, command);
-                    if (error is null && action is SourceAction.MuteTab or SourceAction.UnmuteTab)
-                        _catalog.ExpectMute(id, action == SourceAction.MuteTab);
+                    error = await _browsers.ExecuteAsync(item.Peer.ConnectionId, item.Tab.Id, item.Tab.Token, command,
+                        item.Tab.Audible);
+                    if (error is null) _catalog.Expect(id, action, null);
                     break;
                 case SourceAction.MuteSession:
                 case SourceAction.UnmuteSession:
                     if (item.SessionId is null) return;
                     bool mute = action == SourceAction.MuteSession;
                     error = await _audio.SetMuteAsync(item.SessionId, mute) ? null : "该会话已消失，或设备不支持会话静音。";
-                    if (error is null) _catalog.ExpectMute(id, mute);
+                    if (error is null) _catalog.Expect(id, action, null);
                     break;
                 case SourceAction.Pause:
                 case SourceAction.Play:
                     if (item.Media is not { } media) return;
                     bool play = action == SourceAction.Play;
                     // The app decides whether to follow the request; it reports its new state shortly after.
-                    error = await _titles.ControlAsync(media, play) ? null : play
-                        ? "应用没有接受继续播放的请求，请在应用中操作。"
-                        : "应用没有接受暂停请求，请在应用中操作。";
-                    if (error is null) _catalog.ExpectPlayback(media, play);
+                    // Wait only so long: the panel ignores other requests meanwhile.
+                    bool accepted;
+                    try { accepted = await _titles.ControlAsync(media, play).WaitAsync(TimeSpan.FromSeconds(6)); }
+                    catch (TimeoutException) { accepted = false; }
+                    error = accepted ? null : play
+                        ? "应用没有响应继续播放的请求，请在应用中操作。"
+                        : "应用没有响应暂停请求，请在应用中操作。";
+                    if (error is null) _catalog.Expect(id, action, media);
                     break;
                 case SourceAction.EndProcess:
                 case SourceAction.CloseApp:
