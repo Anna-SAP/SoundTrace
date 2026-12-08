@@ -18,7 +18,7 @@ public sealed record ContentTitle(string Short, string Full, TitleOrigin Origin)
 
 public sealed record SourceRow(
     string Id, string Title, string Detail, string KindLabel, float? Peak, IReadOnlyList<SourceAction> Actions,
-    ContentTitle? Content = null)
+    ContentTitle? Content = null, bool TitlePending = false)
 {
     internal bool IsTab => KindLabel == "标签页";
     internal string Caption => string.IsNullOrWhiteSpace(Detail) ? KindLabel : $"{KindLabel}  ·  {Detail}";
@@ -29,7 +29,7 @@ public sealed record SourceRow(
     internal string AccessibleText => Subject is { } subject ? $"{Title}，{subject}，{Caption}" : $"{Title}，{Caption}";
 
     /// <summary>Explains where the content title came from, or why there is none.</summary>
-    internal string ContentNote => IsTab ? "" : Content?.Origin switch
+    internal string ContentNote => IsTab || Content is null && TitlePending ? "" : Content?.Origin switch
     {
         TitleOrigin.Tab => "标题来自浏览器扩展报告的发声标签页。",
         TitleOrigin.Media => "标题来自应用发布给 Windows 的媒体播放信息。",

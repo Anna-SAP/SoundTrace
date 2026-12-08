@@ -116,7 +116,8 @@ public sealed class SourcePopup : Form
                 _tiles.Add(row.Id, tile);
                 _list.Controls.Add(tile);
             }
-            if (tile.Source?.Title != row.Title || tile.Source?.Caption != row.Caption || tile.Source?.Content != row.Content)
+            if (tile.Source?.Title != row.Title || tile.Source?.Caption != row.Caption ||
+                tile.Source?.Content != row.Content || tile.Source?.TitlePending != row.TitlePending)
                 _tips.SetToolTip(tile, row.ToolTip);
             tile.SetSource(row);
             tile.TabIndex = i;

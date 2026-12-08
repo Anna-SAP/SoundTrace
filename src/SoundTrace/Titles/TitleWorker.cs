@@ -9,13 +9,17 @@ namespace SoundTrace.Titles;
 internal readonly record struct ProcessKey(int Pid, long StartTicks);
 
 /// <summary>Content titles found for the process of one audio session.</summary>
-/// <param name="RootPid">The process that owns the app's windows. A browser extension reports this process.</param>
+/// <param name="RootPid">
+/// The process that owns the app's windows. A browser extension reports this process. 0 if the
+/// session's process could not be inspected.
+/// </param>
 internal sealed record ProcessTitles(int RootPid, long RootStartTicks, ContentTitle? Media, ContentTitle? Window);
 
 internal sealed class TitleSnapshot(IReadOnlyDictionary<ProcessKey, ProcessTitles> titles)
 {
     internal static readonly TitleSnapshot Empty = new(new Dictionary<ProcessKey, ProcessTitles>());
 
+    /// <summary>Null until the worker has looked at the process.</summary>
     internal ProcessTitles? Find(int pid, long startTicks) => titles.GetValueOrDefault(new ProcessKey(pid, startTicks));
 }
 
@@ -89,10 +93,18 @@ internal sealed class TitleResolver
     private readonly Dictionary<string, ImageInfo> _images = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (ShellApp? App, long At)> _shell = new(StringComparer.OrdinalIgnoreCase);
 
+    // Shell processes that can host WebView2 but whose windows say nothing about the audio.
+    private static readonly HashSet<string> ShellHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer", "svchost", "sihost", "dllhost", "RuntimeBroker", "SearchHost", "StartMenuExperienceHost",
+        "ShellExperienceHost", "ShellHost", "TextInputHost"
+    };
+
     internal TitleSnapshot Resolve(IReadOnlyList<ProcessKey> wanted)
     {
         Dictionary<int, int>? parents = null;
         var targets = new List<(ProcessKey Key, Root Root)>();
+        var titles = new Dictionary<ProcessKey, ProcessTitles>();
         foreach (var key in wanted)
         {
             if (!_roots.TryGetValue(key, out var root))
@@ -101,14 +113,14 @@ internal sealed class TitleResolver
                 _roots[key] = root = Describe(key, parents);
             }
             if (root != null) targets.Add((key, root));
+            else titles[key] = new ProcessTitles(0, 0, null, null); // Looked, and there is nothing to read.
         }
         foreach (var gone in _roots.Keys.Except(wanted).ToArray()) _roots.Remove(gone);
-        if (targets.Count == 0) return TitleSnapshot.Empty;
+        if (targets.Count == 0) return new TitleSnapshot(titles);
 
         var windows = DesktopApps.Windows(targets.Select(t => t.Root.Image.Pid).ToHashSet());
         var media = _media.ReadPlaying().OrderByDescending(m => m.IsCurrent).ToList();
         var windowIds = new Dictionary<IntPtr, string?>();
-        var titles = new Dictionary<ProcessKey, ProcessTitles>();
         foreach (var (key, root) in targets)
         {
             var own = windows.Where(w => w.ProcessId == root.Image.Pid).ToList();
@@ -142,6 +154,12 @@ internal sealed class TitleResolver
     {
         var image = ProcessTree.FindAppRoot(key.Pid, key.StartTicks, parents);
         if (image is null) return null;
+        // WebView2 plays audio for a host app, such as Teams or Outlook, that owns the windows and media ID.
+        if (Path.GetFileNameWithoutExtension(image.Path).Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase) &&
+            ProcessTree.FindParent(image, parents) is { } host &&
+            !ShellHosts.Contains(Path.GetFileNameWithoutExtension(host.Path)) &&
+            !Path.GetFileNameWithoutExtension(host.Path).Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase))
+            image = ProcessTree.FindAppRoot(host.Pid, host.StartUtcTicks, parents) ?? host;
         string exe = Path.GetFileNameWithoutExtension(image.Path);
         if (!_images.TryGetValue(image.Path, out var info))
         {
@@ -153,7 +171,10 @@ internal sealed class TitleResolver
                 product = version.ProductName;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or Win32Exception) { }
-            string[] names = new[] { BrowserIdentity.BrandedName(exe, $"{product} {description}", image.Path), description, product, exe }
+            string? brand = BrowserIdentity.BrandedName(exe, $"{product} {description}", image.Path);
+            // Chromium forks can keep chrome.exe. Its name would then match Google Chrome's media ID.
+            bool ambiguous = exe.Equals("chrome", StringComparison.OrdinalIgnoreCase) && brand != "Chrome";
+            string[] names = new[] { brand, description, product, ambiguous ? null : exe }
                 .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             _images[image.Path] = info = new ImageInfo(names, DesktopApps.MozillaAppIds(image.Path));

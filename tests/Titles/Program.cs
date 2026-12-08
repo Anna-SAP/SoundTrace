@@ -94,6 +94,8 @@ internal static class Program
         var spotify = App(@"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe", Spotify);
         var store = App(@"C:\Program Files\WindowsApps\SpotifyAB\Spotify.exe", Spotify, "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify");
         var generic = App(@"C:\Tools\App.exe", ["App"]);
+        // A Chromium fork that keeps chrome.exe: the worker leaves the ambiguous exe name out of its names.
+        var fork = App(@"C:\Users\me\AppData\Local\Perplexity\Comet\Application\chrome.exe", ["Comet"]);
 
         Check(TitleText.MatchesAppId("Chrome", chrome), "Chrome's ID matches chrome.exe");
         Check(TitleText.MatchesAppId("MSEdge", edge), "Edge's ID matches msedge.exe");
@@ -106,6 +108,8 @@ internal static class Program
         Check(TitleText.MatchesAppId("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", store), "a packaged app's ID matches");
         Check(TitleText.MatchesAppId(@"C:\Tools\App.exe", generic), "an executable path matches the image");
         Check(!TitleText.MatchesAppId("Contoso.Notes_1234!App", generic), "generic tokens such as App do not match");
+        Check(!TitleText.MatchesAppId("Chrome", fork), "a fork running as chrome.exe does not take Chrome's media");
+        Check(TitleText.MatchesAppId("Comet", fork), "a fork running as chrome.exe matches its own brand");
 
         Check(TitleText.MatchesShellApp(new ShellApp("Firefox", @"C:\Program Files\Mozilla Firefox\firefox.exe"), firefox),
             "a Start menu shortcut's target identifies the app");
@@ -130,6 +134,9 @@ internal static class Program
         Check(window.ContentNote.Contains("可能是当前页面"), "a browser window title is marked as approximate");
         var none = new SourceRow("audio:3", "Firefox", "Headphones · PID 3", "浏览器会话", 0.5f, []);
         Check(none.Subject == null && none.ContentNote.Contains("浏览器扩展"), "a browser without a title suggests the extension");
+        var pending = none with { TitlePending = true };
+        Check(pending.ContentNote.Length == 0 && !pending.ToolTip.Contains("未获取"),
+            "a source not yet looked at does not claim that it has no title");
     }
 
     private static AppIdentity App(string path, string[] names, params string[] ids) =>

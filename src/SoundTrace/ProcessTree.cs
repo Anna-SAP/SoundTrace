@@ -61,6 +61,15 @@ internal static class ProcessTree
         return image;
     }
 
+    /// <summary>The parent process, if it is still the one that started the child.</summary>
+    internal static ProcessImage? FindParent(ProcessImage child, IReadOnlyDictionary<int, int> parents)
+    {
+        if (!parents.TryGetValue(child.Pid, out int parentPid) || parentPid == child.Pid)
+            return null;
+        ProcessImage? parent = ReadImage(parentPid);
+        return parent is null || parent.StartUtcTicks > child.StartUtcTicks ? null : parent;
+    }
+
     /// <summary>The AppUserModelID of a packaged (MSIX/Store) process, or null for a desktop app.</summary>
     internal static string? PackagedAppId(int pid)
     {

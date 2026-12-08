@@ -62,8 +62,9 @@ internal sealed class SourceCatalog
             string kind = session.IsSystemSound ? "系统" : name == null ? "应用" : "浏览器会话";
             string detail = session.EndpointName;
             if (session.ProcessId > 0 && !session.IsSystemSound) detail += $" · PID {session.ProcessId}";
+            var (content, pending) = Content(session, peers, titles);
             var row = new SourceRow($"audio:{session.Id}:{session.ProcessId}:{session.ProcessStartUtcTicks}",
-                name ?? session.DisplayName, detail, kind, session.Peak, actions, Content(session, peers, titles));
+                name ?? session.DisplayName, detail, kind, session.Peak, actions, content, pending);
             result.Add(new(row, process, session.Id));
         }
         return result;
@@ -71,13 +72,17 @@ internal sealed class SourceCatalog
 
     // Prefer the most certain source: tabs the extension reports for this browser process, then the
     // media the app published to Windows, then the caption of its front window.
-    private static ContentTitle? Content(AudioSource session, IReadOnlyList<BrowserPeer> peers, TitleSnapshot titles)
+    // Pending means the title worker has not looked at this process yet.
+    private static (ContentTitle? Content, bool Pending) Content(
+        AudioSource session, IReadOnlyList<BrowserPeer> peers, TitleSnapshot titles)
     {
-        if (session.IsSystemSound || titles.Find(session.ProcessId, session.ProcessStartUtcTicks) is not { } found)
-            return null;
+        if (session.IsSystemSound || session.ProcessId <= 0 || session.ProcessStartUtcTicks <= 0)
+            return (null, false);
+        if (titles.Find(session.ProcessId, session.ProcessStartUtcTicks) is not { } found)
+            return (null, true);
         // All profiles of a Chromium browser share one process, and each profile connects separately.
         var tabs = peers.Where(p => p.BrowserPid == found.RootPid && p.BrowserStartUtcTicks == found.RootStartTicks)
             .SelectMany(p => p.Tabs).OrderBy(t => t.Id).Select(t => t.Title).ToList();
-        return TitleText.FromTabs(tabs) ?? found.Media ?? found.Window;
+        return (TitleText.FromTabs(tabs) ?? found.Media ?? found.Window, false);
     }
 }

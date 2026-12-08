@@ -8,7 +8,7 @@ namespace SoundTrace.Titles;
 /// <summary>What is known about the executable that owns an audio session.</summary>
 /// <param name="ImagePath">Full path of the app's root process image.</param>
 /// <param name="ExeName">Image file name without extension.</param>
-/// <param name="Names">Brand, file description, product name and similar labels of the app.</param>
+/// <param name="Names">Brand, file description, product name and, unless it is ambiguous, the executable name.</param>
 /// <param name="AppIds">Exact AppUserModelIDs that Windows or the app registered for it.</param>
 internal sealed record AppIdentity(string ImagePath, string ExeName, IReadOnlyList<string> Names, IReadOnlyList<string> AppIds);
 
@@ -162,7 +162,7 @@ internal static class TitleText
         }
         if (id.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) id = id[..^4];
 
-        var candidates = app.Names.Append(app.ExeName).Select(Key)
+        var candidates = app.Names.Select(Key)
             .Where(k => k.Length >= 3 && !GenericTokens.Contains(k)).ToHashSet(StringComparer.Ordinal);
         return candidates.Contains(Key(id)) ||
             id.Split(['.', '!', '_', ' ', '-'], StringSplitOptions.RemoveEmptyEntries).Any(t => candidates.Contains(Key(t)));
