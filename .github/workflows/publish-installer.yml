@@ -1,0 +1,115 @@
+name: Build and publish installer
+
+on:
+  workflow_call:
+    inputs:
+      merge_sha:
+        description: Exact commit of a verified PR merge on main
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.merge_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MERGE_SHA: ${{ inputs.merge_sha }}
+        run: |
+          set -euo pipefail
+          version=$(python scripts/ci/release_version.py "$MERGE_SHA")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Test extensions
+        run: node --test extensions/tests/extension.test.mjs
+
+      - name: Build the self-contained installer
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/Build.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Check installer layout, version and digest
+        id: check
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $package = 'dist/SoundTrace-win-x64.zip'
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $package).Path)
+          try {
+            foreach ($path in 'Install.cmd','Install.ps1','Uninstall.ps1','Setup.Common.ps1','README.md',
+              'app/SoundTrace.exe','app/SoundTrace.dll','app/coreclr.dll','app/System.Windows.Forms.dll',
+              'extensions/chromium/manifest.json','extensions/firefox/manifest.json','manual-test/tone.html') {
+              if (!$zip.GetEntry($path)) { throw "Missing from installer: $path" }
+            }
+            foreach ($browser in 'chromium','firefox') {
+              $reader = [IO.StreamReader]::new($zip.GetEntry("extensions/$browser/manifest.json").Open())
+              try { $version = ($reader.ReadToEnd() | ConvertFrom-Json).version } finally { $reader.Dispose() }
+              if ($version -ne $env:RELEASE_VERSION) { throw "Incorrect $browser extension version" }
+            }
+          } finally { $zip.Dispose() }
+          $dll = (Resolve-Path 'dist/SoundTrace-win-x64/app/SoundTrace.dll').Path
+          if ([Reflection.AssemblyName]::GetAssemblyName($dll).Version.ToString(3) -ne $env:RELEASE_VERSION) {
+            throw 'Incorrect application version'
+          }
+          "digest=$((Get-FileHash $package -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-installer-${{ inputs.merge_sha }}
+          path: dist/SoundTrace-win-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: soundtrace-release-publication
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.merge_sha }}
+          fetch-depth: 0
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-installer-${{ inputs.merge_sha }}
+          path: dist
+      - name: Publish verified installer to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MERGE_SHA: ${{ inputs.merge_sha }}
+          VERSION: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: bash scripts/ci/publish-release.sh

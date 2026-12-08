@@ -52,7 +52,7 @@ dotnet run --project .\src\SoundTrace\SoundTrace.csproj
 
 ## 自动发布
 
-每个合并到 `main` 的 PR 会触发 GitHub Actions，在 Windows 上使用相同的 `scripts/Build.ps1` 构建自包含安装包。补丁版本按合并顺序递增，例如 `v1.0.0 → v1.0.1`。程序和包内两个浏览器扩展使用同一版本号。CI 核对 ZIP 内容和上传后的 SHA-256，再公开 Release。最新安装包的文件名及安装步骤保持一致。[最新安装包](https://github.com/Anna-SAP/SoundTrace/releases/latest/download/SoundTrace-win-x64.zip)
+每当 `main` 更新时，GitHub Actions 会核对这次更新包含的已合并 PR。每个合并的 PR 都会单独在 Windows 上使用 `scripts/Build.ps1` 构建自包含安装包。仅包含直接推送的更新会跳过发布。补丁版本按合并顺序递增，例如 `v1.0.0 → v1.0.1`。程序和包内两个浏览器扩展使用同一版本号。CI 核对 ZIP 内容和上传后的 SHA-256，再公开 Release。最新安装包的文件名及安装步骤保持一致。[最新安装包](https://github.com/Anna-SAP/SoundTrace/releases/latest/download/SoundTrace-win-x64.zip)
 
 维护者可在 **Actions → Publish Windows installer → Run workflow** 中选择 `main` 并填写已合并的 PR 编号，重试该版本的发布。重试使用同一个标签。手动构建指定版本时可运行 `.\scripts\Build.ps1 -Version 1.0.1`。
 
