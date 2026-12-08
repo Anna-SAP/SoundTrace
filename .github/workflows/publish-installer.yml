@@ -45,6 +45,9 @@ jobs:
       - name: Test extensions
         run: node --test extensions/tests/extension.test.mjs
 
+      - name: Test content titles
+        run: dotnet run --project tests/Titles -c Release
+
       - name: Build the self-contained installer
         shell: pwsh
         env:

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using SoundTrace.Browser;
+using SoundTrace.Titles;
 using SoundTrace.UI;
 using Timer = System.Windows.Forms.Timer;
 
@@ -10,6 +11,7 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly EventWaitHandle _showSignal;
     private readonly AudioWorker _audio = new();
     private readonly BrowserHub _browsers = new();
+    private readonly TitleWorker _titles = new();
     private readonly SourceCatalog _catalog = new();
     private readonly SourcePopup _popup = new();
     private readonly Icon _quiet = TrayArt.CreateIcon(false), _active = TrayArt.CreateIcon(true);
@@ -97,6 +99,7 @@ internal sealed class TrayApplication : ApplicationContext
     {
         var audio = _audio.Current;
         var peers = _browsers.GetPeers();
+        _titles.Track(audio.Sources, _popup.Visible || populate);
         bool hasSound = audio.Sources.Count != 0 || peers.Any(p => p.Tabs.Count != 0);
         if (hasSound != _hasSound)
         {
@@ -105,7 +108,7 @@ internal sealed class TrayApplication : ApplicationContext
         }
         if (_popup.Visible || populate)
         {
-            _items = _catalog.Build(audio.Sources, peers);
+            _items = _catalog.Build(audio.Sources, peers, _titles.Current);
             _popup.UpdateSources(_items.Select(i => i.Row).ToArray(), peers.Count, audio.Warning);
         }
     }
@@ -196,6 +199,7 @@ internal sealed class TrayApplication : ApplicationContext
             _refresh.Dispose();
             _hover.Dispose();
             _browsers.Dispose();
+            _titles.Dispose();
             _audio.Dispose();
             _quiet.Dispose();
             _active.Dispose();

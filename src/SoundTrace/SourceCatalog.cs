@@ -1,5 +1,6 @@
 using SoundTrace.Audio;
 using SoundTrace.Browser;
+using SoundTrace.Titles;
 using SoundTrace.UI;
 
 namespace SoundTrace;
@@ -13,7 +14,7 @@ internal sealed class SourceCatalog
     private readonly Dictionary<string, int> _connectionNumbers = new();
     private int _nextConnection;
 
-    public List<SourceItem> Build(IReadOnlyList<AudioSource> sessions, IReadOnlyList<BrowserPeer> peers)
+    public List<SourceItem> Build(IReadOnlyList<AudioSource> sessions, IReadOnlyList<BrowserPeer> peers, TitleSnapshot titles)
     {
         long now = Environment.TickCount64;
         foreach (var key in _processes.Where(kv => now - kv.Value.Checked >= 3000).Select(kv => kv.Key).ToArray())
@@ -42,8 +43,9 @@ internal sealed class SourceCatalog
             {
                 List<SourceAction> actions = [SourceAction.FocusTab, SourceAction.MuteTab, SourceAction.CloseTab];
                 if (process != null) actions.Add(SourceAction.EndProcess);
-                var row = new SourceRow($"tab:{peer.ConnectionId}:{tab.Id}:{tab.Token}", tab.Title,
-                    $"{context} · 标签 #{tab.Id}", "标签页", null, actions);
+                var content = TitleText.FromTab(tab.Title);
+                var row = new SourceRow($"tab:{peer.ConnectionId}:{tab.Id}:{tab.Token}", content.Short,
+                    $"{context} · 标签 #{tab.Id}", "标签页", null, actions, content);
                 result.Add(new(row, process, Peer: peer, Tab: tab));
             }
         }
@@ -61,9 +63,21 @@ internal sealed class SourceCatalog
             string detail = session.EndpointName;
             if (session.ProcessId > 0 && !session.IsSystemSound) detail += $" · PID {session.ProcessId}";
             var row = new SourceRow($"audio:{session.Id}:{session.ProcessId}:{session.ProcessStartUtcTicks}",
-                name ?? session.DisplayName, detail, kind, session.Peak, actions);
+                name ?? session.DisplayName, detail, kind, session.Peak, actions, Content(session, peers, titles));
             result.Add(new(row, process, session.Id));
         }
         return result;
+    }
+
+    // Prefer the most certain source: tabs the extension reports for this browser process, then the
+    // media the app published to Windows, then the caption of its front window.
+    private static ContentTitle? Content(AudioSource session, IReadOnlyList<BrowserPeer> peers, TitleSnapshot titles)
+    {
+        if (session.IsSystemSound || titles.Find(session.ProcessId, session.ProcessStartUtcTicks) is not { } found)
+            return null;
+        // All profiles of a Chromium browser share one process, and each profile connects separately.
+        var tabs = peers.Where(p => p.BrowserPid == found.RootPid && p.BrowserStartUtcTicks == found.RootStartTicks)
+            .SelectMany(p => p.Tabs).OrderBy(t => t.Id).Select(t => t.Title).ToList();
+        return TitleText.FromTabs(tabs) ?? found.Media ?? found.Window;
     }
 }
