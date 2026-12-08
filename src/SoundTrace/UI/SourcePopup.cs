@@ -8,7 +8,7 @@ namespace SoundTrace.UI;
 public sealed class SourcePopup : Form
 {
     private readonly Font _headingFont, _rowFont, _captionFont;
-    private readonly Label _title, _summary, _footer, _warning, _empty, _detailTitle, _detailCaption;
+    private readonly Label _title, _summary, _footer, _warning, _empty, _detailTitle, _detailCaption, _detailNote;
     private readonly Panel _mark, _list, _details;
     private readonly SourceTile _back, _close;
     private readonly Dictionary<string, SourceTile> _tiles = new(StringComparer.Ordinal);
@@ -51,10 +51,13 @@ public sealed class SourcePopup : Form
         _detailTitle = MakeLabel(_rowFont, Palette.Ink);
         _detailCaption = MakeLabel(_captionFont, Palette.Muted);
         _detailTitle.TextAlign = _detailCaption.TextAlign = ContentAlignment.MiddleLeft;
+        _detailNote = MakeLabel(_captionFont, Palette.Muted);
+        _detailNote.TextAlign = ContentAlignment.TopLeft;
+        _detailNote.Visible = false;
         _list = CreatePane(1);
         _details = CreatePane(1);
         _list.Controls.Add(_empty);
-        _details.Controls.AddRange(new Control[] { _detailTitle, _detailCaption });
+        _details.Controls.AddRange(new Control[] { _detailTitle, _detailCaption, _detailNote });
         _mark = new Panel { BackColor = Palette.Surface, TabStop = false };
         _mark.Paint += (_, e) =>
         {
@@ -113,8 +116,9 @@ public sealed class SourcePopup : Form
                 _tiles.Add(row.Id, tile);
                 _list.Controls.Add(tile);
             }
-            if (tile.Source?.Title != row.Title || tile.Source?.Caption != row.Caption)
-                _tips.SetToolTip(tile, row.Title + Environment.NewLine + row.Caption);
+            if (tile.Source?.Title != row.Title || tile.Source?.Caption != row.Caption ||
+                tile.Source?.Content != row.Content || tile.Source?.TitlePending != row.TitlePending)
+                _tips.SetToolTip(tile, row.ToolTip);
             tile.SetSource(row);
             tile.TabIndex = i;
         }
@@ -230,23 +234,34 @@ public sealed class SourcePopup : Form
         var row = _rows.FirstOrDefault(r => r.Id == _selected!.Id);
         if (row != null) _selected = row;
         _summary.Text = _selected!.KindLabel;
-        if (_detailTitle.Text != _selected.Title)
+        // Lead with what the source plays; the app name moves into the caption.
+        var content = _selected.Content;
+        string heading = content?.Full ?? _selected.Title;
+        if (_detailTitle.Text != heading)
         {
-            _detailTitle.Text = _selected.Title;
-            _tips.SetToolTip(_detailTitle, _detailTitle.Text);
+            _detailTitle.Text = heading;
+            _tips.SetToolTip(_detailTitle, heading);
         }
         var actions = row?.Actions ?? Array.Empty<SourceAction>();
+        string detail = content != null && !_selected.IsTab ? $"{_selected.Title} · {_selected.Detail}" : _selected.Detail;
         string caption = row == null ? "此来源已停止发声或已断开连接。" :
-            actions.Count == 0 ? $"{row.Detail}  ·  此来源没有可用操作" : row.Detail;
+            actions.Count == 0 ? $"{detail}  ·  此来源没有可用操作" : detail;
         if (_detailCaption.Text != caption)
         {
             _detailCaption.Text = caption;
             _tips.SetToolTip(_detailCaption, caption);
         }
+        string note = row == null ? "" : _selected.ContentNote;
+        bool noteResized = (_detailNote.Text.Length == 0) != (note.Length == 0);
+        if (_detailNote.Text != note)
+        {
+            _detailNote.Text = note;
+            _tips.SetToolTip(_detailNote, note.Length == 0 ? null : note);
+        }
         if (_operations.Select(o => o.Operation!.Value).SequenceEqual(actions))
         {
             foreach (var tile in _operations) tile.SetBrowserScope(_selected.IsTab);
-            return false;
+            return noteResized;
         }
         foreach (var old in _operations)
         {
@@ -284,7 +299,7 @@ public sealed class SourcePopup : Form
                 TextFormatFlags.NoPadding | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + D(10));
         int footer = D(42) + warningHeight;
         int desiredContent;
-        if (_selected != null) desiredContent = D(89 + 46 * _operations.Count);
+        if (_selected != null) desiredContent = D(89 + 46 * _operations.Count) + DetailNoteHeight;
         else
         {
             int needed = _rows.Count == 0 ? 90 : 66 * Math.Min(5, _rows.Count);
@@ -336,13 +351,20 @@ public sealed class SourcePopup : Form
         }
     }
 
+    // Two caption lines for where the title came from. Measured by text because a control on a
+    // hidden form always reports Visible = false.
+    private int DetailNoteHeight => _detailNote.Text.Length == 0 ? 0 : D(38);
+
     private void ArrangeDetails()
     {
-        _details.AutoScrollMinSize = new Size(0, D(89) + _operations.Count * D(46));
+        int note = DetailNoteHeight;
+        _details.AutoScrollMinSize = new Size(0, D(89) + note + _operations.Count * D(46));
         int top = _details.AutoScrollPosition.Y, width = Math.Max(1, _details.ClientSize.Width);
         _detailTitle.SetBounds(D(4), top, width - D(8), D(40));
         _detailCaption.SetBounds(D(4), top + D(40), width - D(8), D(40));
-        top += D(89);
+        _detailNote.Visible = note > 0;
+        _detailNote.SetBounds(D(4), top + D(82), width - D(8), Math.Max(1, note - D(4)));
+        top += D(89) + note;
         foreach (var tile in _operations)
         {
             tile.DrawingDpi = _dpi;

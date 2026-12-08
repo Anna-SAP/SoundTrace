@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The title rules are plain text logic, so they run on any OS. -->
+    <Compile Include="../../src/SoundTrace/Titles/TitleText.cs" Link="Titles/TitleText.cs" />
+    <Compile Include="../../src/SoundTrace/UI/SourceRow.cs" Link="UI/SourceRow.cs" />
+  </ItemGroup>
+</Project>

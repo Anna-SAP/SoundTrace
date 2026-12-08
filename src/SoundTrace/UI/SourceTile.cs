@@ -47,10 +47,10 @@ internal sealed class SourceTile : Button
     {
         var previous = Source;
         Source = next;
-        if (previous?.Title != next.Title || previous?.Caption != next.Caption)
+        if (previous?.Title != next.Title || previous?.Caption != next.Caption || previous?.Content != next.Content)
         {
             Text = next.Title;
-            AccessibleName = $"{next.Title}，{next.Caption}";
+            AccessibleName = next.AccessibleText;
             Invalidate();
         }
         else if (Bars(previous?.Peak) != Bars(next.Peak)) Invalidate();
@@ -133,8 +133,20 @@ internal sealed class SourceTile : Button
         Glyphs.Draw(g, symbol, Rectangle.Inflate(badge, -D(7), -D(7)), accent);
         int x = badge.Right + D(10);
         int available = Math.Max(1, Width - x - D(30));
-        TextRenderer.DrawText(g, source.Title, _titleFont,
-            new Rectangle(x, D(6), available, Height / 2 - D(4)), Palette.Ink, TextFlags);
+        var line = new Rectangle(x, D(6), available, Height / 2 - D(4));
+        if (source.Subject is { Length: > 0 } subject && available > D(140))
+        {
+            // The app name keeps its natural width up to 40%; what it plays fills the rest of the line.
+            int name = TextRenderer.MeasureText(g, source.Title, _titleFont, new Size(int.MaxValue, line.Height), TextFlags).Width;
+            name = Math.Min(name, Math.Max(D(56), available * 2 / 5));
+            TextRenderer.DrawText(g, source.Title, _titleFont, line with { Width = name }, Palette.Ink, TextFlags);
+            int left = x + name + D(10);
+            // A window caption can show a different page than the one making sound, so it is drawn quieter.
+            var tone = source.Content?.Origin == TitleOrigin.Window ? Palette.Muted : Palette.Accent;
+            TextRenderer.DrawText(g, subject, _titleFont,
+                new Rectangle(left, line.Y, Math.Max(1, line.Right - left), line.Height), tone, TextFlags);
+        }
+        else TextRenderer.DrawText(g, source.Title, _titleFont, line, Palette.Ink, TextFlags);
         var bars = Bars(source.Peak);
         int captionRight = Width - D(30);
         if (bars >= 0 && available > D(145))
