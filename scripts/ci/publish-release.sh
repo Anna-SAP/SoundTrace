@@ -16,11 +16,18 @@ if git show-ref --verify --quiet "refs/tags/$tag"; then
 fi
 
 # Listing includes drafts. A failed upload/publish can resume the same draft on a rerun.
-release=$(gh api --paginate "$repo/releases?per_page=100" | jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag)')
+releases=$(gh api --paginate "$repo/releases?per_page=100" | jq -cs 'add // []')
+release=$(jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag)' <<< "$releases")
 if [[ -n "$release" ]]; then
   if [[ "$(jq -r .draft <<< "$release")" == false ]]; then
     git rev-parse --verify "refs/tags/$tag^{commit}" >/dev/null
-    jq -e --arg name "$asset" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0)' <<< "$release" >/dev/null
+    # Rebuilt ZIP timestamps can differ. Check the checksum recorded at first publication.
+    jq -e --arg name "$asset" '
+      (.body // "") as $notes | any(.assets[];
+        .name == $name and .state == "uploaded" and .size > 0 and
+        (.digest | test("^sha256:[a-f0-9]{64}$")) and
+        (.digest as $digest | ($notes | contains("sha256:") | not) or ($notes | contains($digest))))
+    ' <<< "$release" >/dev/null
     echo "$tag already has a published installer for $MERGE_SHA."
     exit 0
   fi
@@ -37,9 +44,12 @@ gh api "$repo/releases/$id/assets" | jq -e --arg name "$asset" --arg digest "sha
   'any(.[]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)' >/dev/null
 
 # An older merge can finish its build later. Keep the higher version as Latest.
-latest=$(gh api "$repo/releases/latest" --jq '.tag_name')
+latest=$(jq -r '.[] | select(.draft == false and .prerelease == false) | .tag_name' <<< "$releases" |
+  sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' | sort -V | tail -1)
 make_latest=false
 if [[ "$(printf '%s\n' "$latest" "$tag" | sort -V | tail -1)" == "$tag" ]]; then
   make_latest=true
 fi
-gh api --method PATCH "$repo/releases/$id" -F draft=false -f make_latest="$make_latest" --jq '.html_url'
+body=$(jq -r '.body // ""' <<< "$release")
+notes=$(printf '%s\n\n%s\n' "$body" "$asset · sha256:$DIGEST")
+gh api --method PATCH "$repo/releases/$id" -F draft=false -f make_latest="$make_latest" -f body="$notes" --jq '.html_url'
