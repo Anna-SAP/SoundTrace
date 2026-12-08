@@ -1,8 +1,23 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$FrameworkDependent)
+param(
+    [switch]$FrameworkDependent,
+    [string]$Version
+)
 
 $ErrorActionPreference = 'Stop'
+$versionArgs = @()
+if ($PSBoundParameters.ContainsKey('Version')) {
+    # Use the common range of browser manifests and .NET assembly versions.
+    $part = '(?:0|[1-9][0-9]{0,4})'
+    if ($Version -notmatch "\A$part\.$part\.$part\z" -or $Version -eq '0.0.0') {
+        throw 'Version must be a nonzero X.Y.Z with no leading zeroes.'
+    }
+    foreach ($component in $Version.Split('.')) {
+        if ([int]$component -gt 65534) { throw 'Each version component must be at most 65534.' }
+    }
+    $versionArgs = @("-p:Version=$Version")
+}
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root 'dist'
 $name = if ($FrameworkDependent) { 'SoundTrace-win-x64-dependent' } else { 'SoundTrace-win-x64' }
@@ -19,7 +34,7 @@ try {
     $app = Join-Path $stage 'app'
     $project = Join-Path $root 'src/SoundTrace/SoundTrace.csproj'
     $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
-    & dotnet publish $project -c Release -r win-x64 --self-contained $selfContained -o $app '-p:EnableWindowsTargeting=true' '-p:DebugType=None' '-p:DebugSymbols=false'
+    & dotnet publish $project -c Release -r win-x64 --self-contained $selfContained -o $app '-p:EnableWindowsTargeting=true' '-p:DebugType=None' '-p:DebugSymbols=false' @versionArgs
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $app 'SoundTrace.exe'))) {
         throw "dotnet publish failed (exit $LASTEXITCODE). Install the .NET 8 SDK and check the preceding error."
     }
@@ -28,6 +43,12 @@ try {
         $source = Join-Path $root "extensions/$browser"
         if (-not (Test-Path -LiteralPath (Join-Path $source 'manifest.json'))) { throw "Missing extension: $source" }
         Copy-Item -LiteralPath $source -Destination $extensionDir.FullName -Recurse
+        if ($Version) {
+            $manifestPath = Join-Path $extensionDir.FullName "$browser/manifest.json"
+            $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+            $manifest.version = $Version
+            [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 32))
+        }
     }
     $manual = New-Item -ItemType Directory -Path (Join-Path $stage 'manual-test')
     Copy-Item -LiteralPath (Join-Path $root 'extensions/tests/tone.html') -Destination $manual.FullName
