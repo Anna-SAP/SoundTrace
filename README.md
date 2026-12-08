@@ -4,7 +4,7 @@
 
 ## 安装并运行
 
-1. 在 Windows 11 x64 上完整解压 `SoundTrace-win-x64.zip`。
+1. 从最新发布页的 **Assets** 下载 `SoundTrace-win-x64.zip`，在 Windows 11 x64 上完整解压。[下载最新版本](https://github.com/Anna-SAP/SoundTrace/releases/latest)
 2. 双击 **Install.cmd**。安装器将文件复制到 `%LOCALAPPDATA%\SoundTrace`，启动托盘应用，并设置为当前用户登录 Windows 时自动启动。发布包内含 .NET 运行时，无需管理员权限。
 3. 在任务栏右下角寻找绿色或灰蓝色波形图标。首次安装时可能在 **显示隐藏的图标（^）** 中。可在 **设置 → 个性化 → 任务栏 → 其他系统托盘图标** 中开启常显。
 4. 若要看浏览器标签页，请按下节为每个常用浏览器配置文件加载一次扩展。仅用应用级识别时，安装到此即可。
@@ -49,6 +49,12 @@ dotnet run --project .\src\SoundTrace\SoundTrace.csproj
 ```
 
 浏览器会启动注册清单中的具体 EXE。完整联调请使用上述构建和安装步骤，以便托盘与宿主来自同一个安装目录。右键退出已运行的调试版本后再启动安装版。
+
+## 自动发布
+
+每个合并到 `main` 的 PR 会触发 GitHub Actions，在 Windows 上使用相同的 `scripts/Build.ps1` 构建自包含安装包。补丁版本按合并顺序递增，例如 `v1.0.0 → v1.0.1`。程序和包内两个浏览器扩展使用同一版本号。CI 核对 ZIP 内容和上传后的 SHA-256，再公开 Release。最新安装包的文件名及安装步骤保持一致。[最新安装包](https://github.com/Anna-SAP/SoundTrace/releases/latest/download/SoundTrace-win-x64.zip)
+
+维护者可在 **Actions → Publish Windows installer → Run workflow** 中选择 `main` 并填写已合并的 PR 编号，重试该版本的发布。重试使用同一个标签。手动构建指定版本时可运行 `.\scripts\Build.ps1 -Version 1.0.1`。
 
 ## 核验
 
