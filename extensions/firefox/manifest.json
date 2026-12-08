@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "SoundTrace 声音溯源",
+  "version": "1.0.0",
+  "description": "将正在发声的标签页显示在本机 SoundTrace 托盘中。",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "soundtrace@local.invalid",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["tabs", "nativeMessaging", "alarms"],
+  "background": { "scripts": ["background.js"], "persistent": true }
+}

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "SoundTrace 声音溯源",
+  "version": "1.0.0",
+  "description": "将正在发声的标签页显示在本机 SoundTrace 托盘中。",
+  "minimum_chrome_version": "109",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqxbfperNQLcFWJ64ThtinIRdkHtik4OzpnuXkugl5a+j6LOAQhhFR/wgGfeSME6XC4WAnOaquMdtnGNKIOEOuidGZaU8Gd9Edh7e2+7Zeri8MFdpdB6uHqvOCEIguOIlEpm2N3TaDU93yxgg0uEbRulMg4RPlvejpVld29TgnPGatAalXqzHm42E4JhniX3XkKkB3K4dwYtGweiDKidx/PcSZws3Z49duC+RUNRFolOoltxfHxrheow1v3GXNQKtNeicf14ZLzB0FXx3GV56CHXF8BwYaOUBZXHe6UCm5Zd6wGUBcRRnn9clARw1XOVyhyfbczc9NynMgX2w1wnG/wIDAQAB",
+  "permissions": ["tabs", "nativeMessaging", "alarms"],
+  "background": { "service_worker": "background.js" }
+}

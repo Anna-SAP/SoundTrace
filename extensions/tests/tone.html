@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoundTrace 声源测试</title>
+<style>
+  :root { color-scheme: light dark; font: 1rem/1.6 system-ui, sans-serif }
+  body { max-width: 32rem; margin: 12vh auto; padding: 0 1.5rem }
+  h1 { font-size: 1.55rem }
+  button { font: inherit; padding: .4rem .9rem; margin-right: .4rem }
+</style>
+<h1>SoundTrace 声源测试</h1>
+<p>在两个标签页打开本文件，分别播放低音和高音。悬停在 SoundTrace 托盘图标上，按标题找到对应的标签页。测试音会在 60 秒后停止。</p>
+<button id="low">播放低音</button>
+<button id="high">播放高音</button>
+<button id="stop" disabled>停止</button>
+<p role="status" id="status">等待播放</p>
+<script>
+  const stopButton = document.getElementById("stop");
+  const status = document.getElementById("status");
+  let current;
+  function stop() {
+    if (current) {
+      clearTimeout(current.timer);
+      void current.audio.close();
+      current = undefined;
+    }
+    stopButton.disabled = true;
+    document.title = "SoundTrace 声源测试";
+    status.textContent = "已停止";
+  }
+  function play(name, frequency) {
+    stop();
+    const audio = new AudioContext();
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+    oscillator.frequency.value = frequency;
+    gain.gain.value = 0.035;
+    oscillator.connect(gain).connect(audio.destination);
+    oscillator.start();
+    current = { audio, timer: setTimeout(stop, 60000) };
+    void audio.resume().catch(() => { if (current?.audio === audio) stop(); });
+    document.title = name + " · SoundTrace";
+    status.textContent = "正在播放" + name + "（" + frequency + " Hz）";
+    stopButton.disabled = false;
+  }
+  document.getElementById("low").onclick = () => play("低音", 330);
+  document.getElementById("high").onclick = () => play("高音", 660);
+  stopButton.onclick = stop;
+  addEventListener("pagehide", stop);
+</script>
+</html>
