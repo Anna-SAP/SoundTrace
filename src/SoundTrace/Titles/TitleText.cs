@@ -146,6 +146,16 @@ internal static class TitleText
         return Truncate(text);
     }
 
+    /// <summary>
+    /// Whether a browser's media session plays what a tab shows. Browsers publish the page title
+    /// when a page sets no media metadata, and sites put the media's title first in the page title.
+    /// </summary>
+    internal static bool SameContent(string? mediaTitle, string? tabTitle)
+    {
+        string? media = Shorten(mediaTitle, []), tab = Shorten(tabTitle, []);
+        return media != null && tab != null && Key(media) == Key(tab);
+    }
+
     /// <summary>Whether a media session's AppUserModelID belongs to the app.</summary>
     internal static bool MatchesAppId(string appId, AppIdentity app)
     {

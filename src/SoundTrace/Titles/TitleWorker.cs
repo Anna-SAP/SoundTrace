@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using SoundTrace.Audio;
@@ -8,12 +9,21 @@ namespace SoundTrace.Titles;
 
 internal readonly record struct ProcessKey(int Pid, long StartTicks);
 
-/// <summary>Content titles found for the process of one audio session.</summary>
+/// <summary>A media session that belongs to an app, as the panel shows and controls it.</summary>
+/// <param name="RawTitle">The title as the app published it. Used to find the tab that plays it.</param>
+/// <param name="Title">Short title for the row; null if the metadata says nothing about the content.</param>
+internal sealed record MediaMatch(MediaKey Key, string RawTitle, ContentTitle? Title, bool Playing, bool CanToggle);
+
+/// <summary>Content titles and media sessions found for the process of one audio session.</summary>
 /// <param name="RootPid">
 /// The process that owns the app's windows. A browser extension reports this process. 0 if the
 /// session's process could not be inspected.
 /// </param>
-internal sealed record ProcessTitles(int RootPid, long RootStartTicks, ContentTitle? Media, ContentTitle? Window);
+/// <param name="Media">The app's playing and paused media sessions, the one Windows shows first leading.</param>
+internal sealed record ProcessTitles(int RootPid, long RootStartTicks, ContentTitle? Window, IReadOnlyList<MediaMatch> Media)
+{
+    internal static readonly ProcessTitles Unknown = new(0, 0, null, []);
+}
 
 internal sealed class TitleSnapshot(IReadOnlyDictionary<ProcessKey, ProcessTitles> titles)
 {
@@ -21,19 +31,29 @@ internal sealed class TitleSnapshot(IReadOnlyDictionary<ProcessKey, ProcessTitle
 
     /// <summary>Null until the worker has looked at the process.</summary>
     internal ProcessTitles? Find(int pid, long startTicks) => titles.GetValueOrDefault(new ProcessKey(pid, startTicks));
+
+    /// <summary>Whether the media session was playing when the worker last read it.</summary>
+    internal bool IsPlaying(MediaKey key) => titles.Values.Any(t => t.Media.Any(m => m.Playing && m.Key == key));
+
+    /// <summary>What was found for the app whose windows this process owns, such as a browser.</summary>
+    internal ProcessTitles? FindRoot(int pid, long startTicks) => pid <= 0 ? null :
+        titles.Values.FirstOrDefault(t => t.RootPid == pid && t.RootStartTicks == startTicks);
 }
 
 /// <summary>
-/// Finds what each audible process is playing on its own thread, so slow shell, window or media
-/// calls never delay the panel. Titles stay in memory and are never written anywhere.
+/// Finds what each listed process is playing on its own thread, so slow shell, window or media
+/// calls never delay the panel, and passes play and pause requests to the media sessions it read.
+/// Titles stay in memory and are never written anywhere.
 /// </summary>
 internal sealed class TitleWorker : IDisposable
 {
+    private sealed record Command(MediaKey Key, bool Play, TaskCompletionSource<bool> Reply);
     private readonly Thread _thread;
     private readonly AutoResetEvent _wake = new(false);
+    private readonly ConcurrentQueue<Command> _commands = new();
     private ProcessKey[] _wanted = [];
     private TitleSnapshot _current = TitleSnapshot.Empty;
-    private volatile bool _eager, _stopping;
+    private volatile bool _eager, _loud, _stopping;
 
     public TitleWorker()
     {
@@ -53,6 +73,8 @@ internal sealed class TitleWorker : IDisposable
             .Distinct().OrderBy(k => k.Pid).ThenBy(k => k.StartTicks).ToArray();
         bool wake = eager && !_eager;
         _eager = eager;
+        // Quiet sessions are tracked only so that a paused one is listed when the panel opens.
+        _loud = sources.Any(s => s.State != AudioState.Silent);
         if (!keys.SequenceEqual(Volatile.Read(ref _wanted)))
         {
             Volatile.Write(ref _wanted, keys);
@@ -61,17 +83,52 @@ internal sealed class TitleWorker : IDisposable
         if (wake && !_stopping) _wake.Set();
     }
 
+    /// <summary>
+    /// Asks the app that published a media session to play or pause it. Completes with false if
+    /// the app declined or the session is gone. Runs on the worker, which owns the media sessions.
+    /// </summary>
+    public Task<bool> ControlAsync(MediaKey key, bool play)
+    {
+        var reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (_stopping) reply.TrySetResult(false);
+        else
+        {
+            _commands.Enqueue(new Command(key, play, reply));
+            _wake.Set();
+        }
+        return reply.Task;
+    }
+
     private void Run()
     {
         var resolver = new TitleResolver();
-        while (!_stopping)
+        try
         {
-            var wanted = Volatile.Read(ref _wanted);
-            try { Volatile.Write(ref _current, wanted.Length == 0 ? TitleSnapshot.Empty : resolver.Resolve(wanted)); }
-            catch (Exception) { } // Titles are optional. Keep the last ones and try again.
-            // Poll often while the panel is open, and slowly otherwise so titles are ready when it opens.
-            _wake.WaitOne(wanted.Length == 0 ? Timeout.Infinite : _eager ? 1000 : 4000);
+            while (!_stopping)
+            {
+                bool commanded = false;
+                while (_commands.TryDequeue(out var command))
+                {
+                    commanded = true;
+                    try { command.Reply.TrySetResult(resolver.Control(command.Key, command.Play)); }
+                    catch (Exception) { command.Reply.TrySetResult(false); }
+                }
+                // Give the app a moment to act on a request, then read again so the panel shows it soon.
+                if (commanded && (_wake.WaitOne(300) && !_commands.IsEmpty || _stopping)) continue;
+                var wanted = Volatile.Read(ref _wanted);
+                try { Volatile.Write(ref _current, wanted.Length == 0 ? TitleSnapshot.Empty : resolver.Resolve(wanted)); }
+                catch (Exception) { } // Titles are optional. Keep the last ones and try again.
+                if (!_commands.IsEmpty) continue;
+                // Poll often while the panel is open, and slowly otherwise so titles are ready when it opens.
+                _wake.WaitOne(wanted.Length == 0 ? Timeout.Infinite : _eager ? 1000 : _loud ? 4000 : 15000);
+            }
         }
+        finally { Drain(); }
+    }
+
+    private void Drain()
+    {
+        while (_commands.TryDequeue(out var command)) command.Reply.TrySetResult(false);
     }
 
     public void Dispose()
@@ -79,6 +136,7 @@ internal sealed class TitleWorker : IDisposable
         _stopping = true;
         _wake.Set();
         if (_thread.Join(TimeSpan.FromSeconds(2))) _wake.Dispose();
+        Drain(); // A command queued while the worker stopped.
     }
 }
 
@@ -113,26 +171,29 @@ internal sealed class TitleResolver
                 _roots[key] = root = Describe(key, parents);
             }
             if (root != null) targets.Add((key, root));
-            else titles[key] = new ProcessTitles(0, 0, null, null); // Looked, and there is nothing to read.
+            else titles[key] = ProcessTitles.Unknown; // Looked, and there is nothing to read.
         }
         foreach (var gone in _roots.Keys.Except(wanted).ToArray()) _roots.Remove(gone);
         if (targets.Count == 0) return new TitleSnapshot(titles);
 
         var windows = DesktopApps.Windows(targets.Select(t => t.Root.Image.Pid).ToHashSet());
-        var media = _media.ReadPlaying().OrderByDescending(m => m.IsCurrent).ToList();
+        var media = _media.Read().OrderByDescending(m => m.IsCurrent).ToList();
         var windowIds = new Dictionary<IntPtr, string?>();
         foreach (var (key, root) in targets)
         {
             var own = windows.Where(w => w.ProcessId == root.Image.Pid).ToList();
             var names = root.Identity.Names;
-            ContentTitle? playing = media.Where(m => Owns(root.Identity, m.AppId, own, windowIds))
-                .Select(m => TitleText.FromMedia(m.Title, m.Artist, names)).FirstOrDefault(t => t != null);
+            var matches = media.Where(m => Owns(root.Identity, m.AppId, own, windowIds))
+                .Select(m => new MediaMatch(m.Key, m.Title, TitleText.FromMedia(m.Title, m.Artist, names), m.Playing, m.CanToggle))
+                .ToList();
             // Windows are in z-order, so the first is the one the user last brought forward.
             ContentTitle? window = own.Select(w => TitleText.FromWindow(w.Title, names)).FirstOrDefault(t => t != null);
-            titles[key] = new ProcessTitles(root.Image.Pid, root.Image.StartUtcTicks, playing, window);
+            titles[key] = new ProcessTitles(root.Image.Pid, root.Image.StartUtcTicks, window, matches);
         }
         return new TitleSnapshot(titles);
     }
+
+    internal bool Control(MediaKey key, bool play) => _media.Control(key, play);
 
     private bool Owns(AppIdentity app, string appId, List<TopWindow> windows, Dictionary<IntPtr, string?> windowIds)
     {

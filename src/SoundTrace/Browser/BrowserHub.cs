@@ -5,7 +5,12 @@ using System.Text.Json;
 
 namespace SoundTrace.Browser;
 
-public sealed record AudibleTab(int Id, string Token, string Title);
+/// <param name="Muted">Muted in the browser. Older extensions never report it.</param>
+/// <param name="Audible">
+/// Playing, even if muted. Otherwise the tab played earlier on the same page and went quiet, for
+/// example because its media is paused. Older extensions report audible tabs only.
+/// </param>
+public sealed record AudibleTab(int Id, string Token, string Title, bool Muted = false, bool Audible = true);
 public sealed record BrowserPeer(string ConnectionId, string BrowserName, int? BrowserPid,
     long? BrowserStartUtcTicks, IReadOnlyList<AudibleTab> Tabs);
 
@@ -24,12 +29,13 @@ public sealed class BrowserHub : IDisposable
         .OfType<BrowserPeer>()
         .ToArray();
 
-    public Task<string?> ExecuteAsync(string connectionId, int tabId, string token, string action)
+    /// <param name="audible">Whether the row the user acted on showed the tab as playing.</param>
+    public Task<string?> ExecuteAsync(string connectionId, int tabId, string token, string action, bool audible = true)
     {
-        if (action is not ("close" or "mute" or "focus"))
+        if (action is not ("close" or "mute" or "unmute" or "focus"))
             return Task.FromResult<string?>("无法识别这项操作。");
         return peers.TryGetValue(connectionId, out var peer)
-            ? peer.ExecuteAsync(tabId, token, action)
+            ? peer.ExecuteAsync(tabId, token, action, audible)
             : Task.FromResult<string?>("浏览器连接已断开，请重新选择来源。");
     }
 
@@ -134,7 +140,9 @@ public sealed class BrowserHub : IDisposable
                     || idJson.ValueKind != JsonValueKind.Number || !idJson.TryGetInt32(out int id)
                     || id < 0 || !ids.Add(id))
                     continue;
-                list.Add(new AudibleTab(id, token, DisplayText(ReadString(tab, "title"), "未命名标签页")));
+                bool muted = tab.TryGetProperty("muted", out var mutedJson) && mutedJson.ValueKind == JsonValueKind.True;
+                bool audible = !tab.TryGetProperty("audible", out var audibleJson) || audibleJson.ValueKind != JsonValueKind.False;
+                list.Add(new AudibleTab(id, token, DisplayText(ReadString(tab, "title"), "未命名标签页"), muted, audible));
             }
             string? claimed = ReadString(root, "browser");
             // Many derivatives include Chrome in their user agent. Use the generic
@@ -150,7 +158,7 @@ public sealed class BrowserHub : IDisposable
                 identity.StartUtcTicks, list.AsReadOnly()));
         }
 
-        internal async Task<string?> ExecuteAsync(int tabId, string token, string action)
+        internal async Task<string?> ExecuteAsync(int tabId, string token, string action, bool audible)
         {
             if (Snapshot?.Tabs.Any(tab => tab.Id == tabId && tab.Token == token) != true)
                 return "标签页已停止发声或发生变化，请重新选择。";
@@ -161,7 +169,8 @@ public sealed class BrowserHub : IDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
-                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { type = "command", requestId, tabId, token, action });
+                // The extension refuses to close or mute a tab whose playing state changed since then.
+                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new { type = "command", requestId, tabId, token, action, audible });
                 await writeGate.WaitAsync(timeout.Token).ConfigureAwait(false);
                 try
                 {

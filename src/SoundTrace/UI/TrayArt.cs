@@ -48,7 +48,7 @@ public static class TrayArt
     private static extern bool DestroyIcon(IntPtr icon);
 }
 
-internal enum Glyph { App, Tab, Speaker, Back, Cross, Next, Focus, Mute, Power, WindowClose }
+internal enum Glyph { App, Tab, Speaker, Back, Cross, Next, Focus, Mute, Power, WindowClose, Play, Pause }
 
 internal static class Glyphs
 {
@@ -105,6 +105,26 @@ internal static class Glyphs
                 g.DrawLines(p, new Point[] { new(13, 5), new(19, 5), new(19, 11) });
                 break;
             case Glyph.Power: g.DrawArc(p, 4, 4, 16, 16, -49, 278); g.DrawLine(p, 12, 3, 12, 12); break;
+            case Glyph.Play:
+            {
+                // Filled like a media player's buttons; the pen rounds the corners.
+                using var fill = new SolidBrush(ink);
+                using var shape = new GraphicsPath();
+                shape.AddPolygon(new PointF[] { new(8, 5.5f), new(18.5f, 12), new(8, 18.5f) });
+                g.FillPath(fill, shape);
+                g.DrawPath(p, shape);
+                break;
+            }
+            case Glyph.Pause:
+            {
+                using var fill = new SolidBrush(ink);
+                foreach (float left in new[] { 6.8f, 13.6f })
+                {
+                    using var bar = Rounded(new RectangleF(left, 5, 3.6f, 14), 1.2f);
+                    g.FillPath(fill, bar);
+                }
+                break;
+            }
         }
         g.Restore(state);
     }

@@ -23,6 +23,7 @@ internal static class Program
         TabTitles();
         AppIds();
         Rows();
+        Playback();
         Console.WriteLine(_failures == 0 ? $"PASS {_checks} checks" : $"FAIL {_failures} of {_checks} checks");
         return _failures == 0 ? 0 : 1;
     }
@@ -81,6 +82,12 @@ internal static class Program
         Check(tab is { Short: "Video", Full: "(2) Video - YouTube", Origin: TitleOrigin.Tab }, "a tab title is shortened");
         Check(TitleText.FromTab("New Tab").Short == "New Tab", "an audible tab keeps a placeholder title rather than none");
         Check(TitleText.FromTabs([]) == null, "no audible tabs give no title");
+        // A browser's media session names the tab that plays it.
+        Check(TitleText.SameContent("Video", "(2) Video - YouTube"), "a media title matches its page title");
+        Check(TitleText.SameContent("某视频标题_哔哩哔哩_bilibili", "某视频标题_哔哩哔哩_bilibili"),
+            "a page without media metadata publishes its page title");
+        Check(!TitleText.SameContent("Video", "Another video - YouTube"), "another tab's title does not match");
+        Check(!TitleText.SameContent("", "New Tab"), "empty titles never match");
         Check(TitleText.FromTabs(["A - YouTube"])?.Short == "A", "one tab gives its title");
         Equal(TitleText.FromTabs(["A - YouTube", "B_哔哩哔哩_bilibili"])?.Short, "2 个标签页：A、B", "several tabs are counted and listed");
     }
@@ -137,6 +144,35 @@ internal static class Program
         var pending = none with { TitlePending = true };
         Check(pending.ContentNote.Length == 0 && !pending.ToolTip.Contains("未获取"),
             "a source not yet looked at does not claim that it has no title");
+    }
+
+    private static void Playback()
+    {
+        Check(SourceRow.QuickFor(SourceState.Playing, tab: false, SourceAction.Pause) == SourceAction.Pause,
+            "a playing source with media controls gets a pause button");
+        Check(SourceRow.QuickFor(SourceState.Playing, tab: false, null) == SourceAction.MuteSession,
+            "a source without media controls gets a mute button instead");
+        Check(SourceRow.QuickFor(SourceState.Playing, tab: true, null) == SourceAction.MuteTab,
+            "a tab without a matching media session mutes the tab");
+        Check(SourceRow.QuickFor(SourceState.Paused, tab: false, SourceAction.Play) == SourceAction.Play,
+            "a paused source gets a play button");
+        Check(SourceRow.QuickFor(SourceState.Muted, tab: false, SourceAction.Pause) == SourceAction.UnmuteSession,
+            "a muted session's button unmutes before anything else");
+        Check(SourceRow.QuickFor(SourceState.Muted, tab: true, SourceAction.Play) == SourceAction.UnmuteTab,
+            "a muted tab's button unmutes it");
+
+        var media = new ContentTitle("Song · Artist", "Song — Artist", TitleOrigin.Media);
+        var paused = new SourceRow("audio:1", "Spotify", "Speakers · PID 1", "应用", null,
+            [SourceAction.Play, SourceAction.MuteSession], media, State: SourceState.Paused, Quick: SourceAction.Play);
+        Check(paused.StatusCaption.StartsWith("已暂停", StringComparison.Ordinal), "a paused row says so before its caption");
+        Check(paused.ToolTip.Contains("已暂停：Song — Artist") && !paused.ToolTip.Contains("正在播放"),
+            "a paused row's tooltip does not claim that it plays");
+        Check(paused.AccessibleText.Contains("已暂停"), "screen readers hear that a row is paused");
+        Check(paused.QuickLabel == "播放" && paused.QuickHint == "继续播放", "the play button is named");
+        var muted = paused with { State = SourceState.Muted, Quick = SourceAction.UnmuteSession };
+        Check(muted.StatusText == "已静音" && muted.QuickLabel == "取消静音", "a muted row offers to unmute");
+        var silent = paused with { State = SourceState.Playing, Quick = SourceAction.MuteSession };
+        Check(silent.StatusText == null && silent.QuickHint!.Contains("没有"), "a mute fallback explains why there is no pause");
     }
 
     private static AppIdentity App(string path, string[] names, params string[] ids) =>

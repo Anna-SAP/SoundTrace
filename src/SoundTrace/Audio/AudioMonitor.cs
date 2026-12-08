@@ -8,8 +8,21 @@ using System.Runtime.InteropServices;
 
 namespace SoundTrace.Audio;
 
+public enum AudioState
+{
+    /// <summary>Made sound within the last second.</summary>
+    Audible,
+    /// <summary>Made sound earlier in this run, or was listed as muted, and is quiet now.</summary>
+    Silent,
+    /// <summary>Muted, or set to zero volume, after it made sound in this run.</summary>
+    Muted
+}
+
+/// <param name="LastHeard">Environment.TickCount64 when the session last made sound; 0 if never.</param>
+/// <param name="ZeroVolume">Silenced by a zero session volume rather than by its mute switch.</param>
 public sealed record AudioSource(string Id, int ProcessId, long ProcessStartUtcTicks,
-    string ProcessName, string DisplayName, string EndpointName, float Peak, bool IsSystemSound);
+    string ProcessName, string DisplayName, string EndpointName, float Peak, bool IsSystemSound,
+    AudioState State = AudioState.Audible, long LastHeard = 0, bool ZeroVolume = false);
 
 /// <summary>Call Sample, TryMute and Dispose serially from an MTA worker.</summary>
 public sealed class AudioMonitor : IDisposable
@@ -65,6 +78,7 @@ public sealed class AudioMonitor : IDisposable
 
     public bool TryMute(string sessionId) => TrySetMute(sessionId, true);
 
+    /// <summary>Unmuting also restores a session whose volume was set to zero.</summary>
     internal bool TrySetMute(string sessionId, bool muted)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -291,7 +305,8 @@ internal sealed class MeteredSession : IDisposable
     private readonly IAudioMeterInformation _meter;
     private readonly ISimpleAudioVolume? _volume;
     private AudioSource? _source;
-    private long _lastSignal;
+    private long _lastSignal, _lastHeard, _lastMutedSignal, _nextVolumeCheck;
+    private bool _muted, _zeroVolume;
 
     internal MeteredSession(string id, string endpointName, IAudioSessionControl2 control)
     {
@@ -311,31 +326,51 @@ internal sealed class MeteredSession : IDisposable
             _lastSignal = 0;
             return true;
         }
+        bool active = state == 1;
         float peak = 0;
-        if (state == 1)
+        if (active) CoreAudioInterop.Check(_meter.GetPeakValue(out peak));
+        bool sounding = peak > 0 && float.IsFinite(peak);
+        // An idle stream or a session seen before can be muted at any time. Check those twice a
+        // second, and a sounding one on every sample so that a mute hides its level at once.
+        if (_volume is not null && (active || _source is not null) && (sounding || now >= _nextVolumeCheck))
         {
-            CoreAudioInterop.Check(_meter.GetPeakValue(out peak));
-            if (_volume is not null && (peak > 0 || _lastSignal != 0))
-            {
-                CoreAudioInterop.Check(_volume.GetMute(out bool muted));
-                CoreAudioInterop.Check(_volume.GetMasterVolume(out float volume));
-                if (muted || volume <= 0)
-                {
-                    _lastSignal = 0;
-                    return true;
-                }
-            }
+            CoreAudioInterop.Check(_volume.GetMute(out _muted));
+            CoreAudioInterop.Check(_volume.GetMasterVolume(out float volume));
+            _zeroVolume = volume <= 0;
+            _nextVolumeCheck = now + 500;
         }
-        if (peak > 0 && float.IsFinite(peak))
+        if (_volume is not null && (_muted || _zeroVolume))
+        {
+            _lastSignal = 0;
+            if (sounding) _lastMutedSignal = now;
+            // Keep listing a session that was heard in this run and then muted, so that it can be
+            // unmuted from the panel. One muted from the start, such as system sounds set to zero,
+            // is listed only while Windows reports a level for it, so it does not stay forever.
+            if (_lastHeard != 0 || _lastMutedSignal != 0 && now - _lastMutedSignal <= 950)
+            {
+                _source ??= Describe();
+                results.Add(_source with
+                {
+                    Peak = 0, State = AudioState.Muted, LastHeard = _lastHeard, ZeroVolume = !_muted
+                });
+            }
+            return true;
+        }
+        if (sounding)
         {
             _source ??= Describe();
-            _lastSignal = now;
+            _lastSignal = _lastHeard = now;
         }
         // Keep short pauses between words from making the row disappear.
         if (_source is not null && _lastSignal != 0 && now - _lastSignal <= 950)
-            results.Add(_source with { Peak = Math.Clamp(peak, 0f, 1f) });
+            results.Add(_source with { Peak = Math.Clamp(peak, 0f, 1f), LastHeard = _lastHeard });
         else
+        {
             _lastSignal = 0;
+            // The panel lists a quiet session only while its app's media is paused.
+            if (_source is not null)
+                results.Add(_source with { Peak = 0, State = AudioState.Silent, LastHeard = _lastHeard });
+        }
         return true;
     }
 
@@ -376,7 +411,13 @@ internal sealed class MeteredSession : IDisposable
     internal bool TrySetMute(bool muted)
     {
         if (_volume is null || _volume.SetMute(muted, IntPtr.Zero) < 0) return false;
+        // The mixer shows a session at zero volume as silent as a muted one. Unmuting restores
+        // the default level, which follows the device volume.
+        if (!muted && _volume.GetMasterVolume(out float level) >= 0 && level <= 0 &&
+            _volume.SetMasterVolume(1f, IntPtr.Zero) < 0)
+            return false;
         _lastSignal = 0;
+        _nextVolumeCheck = 0; // Report the new state on the next sample.
         return true;
     }
 

@@ -31,36 +31,47 @@ internal static class Program
         using var second = TonePlayer.Start(630); // New session after subscribing.
         using var silent = TonePlayer.Start(0);   // Active stream of zero-valued samples.
         IReadOnlyList<AudioSource> both = Expect(monitor, "two audible processes and no silent stream",
-            s => s.Any(x => x.ProcessId == first.Id) && s.Any(x => x.ProcessId == second.Id)
-                && s.All(x => x.ProcessId != silent.Id));
+            s => Heard(s, first) && Heard(s, second) && s.All(x => x.ProcessId != silent.Id));
         var target = both.First(x => x.ProcessId == first.Id);
         if (target.ProcessStartUtcTicks <= 0 || target.IsSystemSound)
             throw new InvalidOperationException("The first source did not return a usable process identity.");
 
         second.Command("pause");
-        Expect(monitor, "paused process disappears and first remains audible",
-            s => s.All(x => x.ProcessId != second.Id) && s.Any(x => x.ProcessId == first.Id));
+        // A session that played stays known while quiet, so the panel can offer to resume it.
+        Expect(monitor, "paused process turns quiet and first remains audible",
+            s => StateOf(s, second) == AudioState.Silent && Heard(s, first));
         second.Command("resume");
-        Expect(monitor, "resumed process returns", s => s.Any(x => x.ProcessId == second.Id));
+        Expect(monitor, "resumed process is audible again", s => Heard(s, second));
 
         if (!monitor.TryMute(target.Id)) throw new InvalidOperationException("SetMute failed.");
+        bool restored = false;
         try
         {
-            Expect(monitor, "session mute affects only the selected tone",
-                s => s.All(x => x.ProcessId != first.Id && x.ProcessId != silent.Id)
-                    && s.Any(x => x.ProcessId == second.Id));
+            // A muted session stays listed as muted, so the panel can unmute it.
+            Expect(monitor, "session mute marks only the selected tone as muted",
+                s => StateOf(s, first) == AudioState.Muted && Heard(s, second) && s.All(x => x.ProcessId != silent.Id));
+            if (!monitor.TrySetMute(target.Id, false))
+                throw new InvalidOperationException("Could not unmute the test session.");
+            restored = true;
+            Expect(monitor, "unmuted tone is audible again", s => Heard(s, first));
         }
         finally
         {
             // Restore only the session that this test successfully muted.
-            if (!monitor.TrySetMute(target.Id, false))
+            if (!restored && !monitor.TrySetMute(target.Id, false))
                 throw new InvalidOperationException("Could not restore the test session's mute state.");
         }
 
         second.Dispose();
-        Expect(monitor, "terminated process disappears and restored tone remains audible",
-            s => s.All(x => x.ProcessId != second.Id) && s.Any(x => x.ProcessId == first.Id));
+        Expect(monitor, "terminated process is no longer audible and restored tone remains audible",
+            s => !Heard(s, second) && Heard(s, first));
     }
+
+    private static bool Heard(IReadOnlyList<AudioSource> sources, TonePlayer player) =>
+        sources.Any(x => x.ProcessId == player.Id && x.State == AudioState.Audible);
+
+    private static AudioState? StateOf(IReadOnlyList<AudioSource> sources, TonePlayer player) =>
+        sources.FirstOrDefault(x => x.ProcessId == player.Id)?.State;
 
     private static IReadOnlyList<AudioSource> Expect(AudioMonitor monitor, string description,
         Func<IReadOnlyList<AudioSource>, bool> match)
@@ -78,7 +89,7 @@ internal static class Program
             Thread.Sleep(80);
         } while (Environment.TickCount64 - started < 6500);
 
-        var observed = string.Join(", ", sources.Select(s => $"{s.DisplayName} (PID {s.ProcessId})"));
+        var observed = string.Join(", ", sources.Select(s => $"{s.DisplayName} (PID {s.ProcessId}, {s.State})"));
         throw new InvalidOperationException($"{description}. Sources: [{observed}]. {monitor.LastError}");
     }
 }
